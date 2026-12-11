@@ -6,9 +6,13 @@ import unittest
 from pathlib import Path
 
 from scripts.localization_sync import (
+    extract_added_ui_strings,
+    load_translation_memory,
     localized_version,
+    missing_translations,
     next_zh_revision,
     rewrite_project_versions,
+    validate_translation,
 )
 
 
@@ -56,6 +60,56 @@ class VersionTests(unittest.TestCase):
         self.assert_version(self.root / "package.json", "0.2.17-zh.1")
         self.assert_version(self.root / "src-tauri" / "Cargo.toml", "0.2.17-zh.1")
         self.assert_version(self.root / "src-tauri" / "tauri.conf.json", "0.2.17-zh.1")
+
+
+class UiCoverageTests(unittest.TestCase):
+    def test_extract_ignores_comments_paths_and_technical_values(self):
+        diff = (
+            "+++ b/src/components/Example.tsx\n"
+            "+<span className=\"flat-row-title\">New launch option</span>\n"
+            "+const label = \"Open advanced settings\";\n"
+            "+// internal comment\n"
+            "+const path = \"C:\\\\tmp\\\\cache\";\n"
+            "+const env = \"LARP_CACHE_DIR\";\n"
+            "+const url = \"https://example.com/settings\";\n"
+        )
+        self.assertEqual(
+            extract_added_ui_strings(diff),
+            ["New launch option", "Open advanced settings"],
+        )
+
+    def test_missing_translation_uses_normalized_memory_keys(self):
+        memory = {"Already translated": "已翻译"}
+        self.assertEqual(
+            missing_translations(["Already   translated", "Needs work"], memory),
+            ["Needs work"],
+        )
+
+    def test_translation_preserves_glossary_and_placeholders(self):
+        glossary = ["MiniXS.exe", "LARP_CACHE_DIR"]
+        self.assertEqual(
+            validate_translation(
+                "Run MiniXS.exe and set LARP_CACHE_DIR to {path}",
+                "运行 MiniXS.exe 并将 LARP_CACHE_DIR 设为 {path}",
+                glossary,
+            ),
+            [],
+        )
+        errors = validate_translation(
+            "Run MiniXS.exe and set LARP_CACHE_DIR to {path}",
+            "运行程序并将缓存目录设为别处",
+            glossary,
+        )
+        self.assertTrue(any("MiniXS.exe" in error for error in errors))
+        self.assertTrue(any("LARP_CACHE_DIR" in error for error in errors))
+        self.assertTrue(any("{path}" in error for error in errors))
+
+    def test_load_translation_memory_rejects_non_string_values(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "memory.json"
+            path.write_text(json.dumps({"English": "中文", "bad": 1}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_translation_memory(path)
 
 
 if __name__ == "__main__":
