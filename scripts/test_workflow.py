@@ -32,6 +32,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(uses)
         for action in uses:
             self.assertRegex(action, r"@[0-9a-f]{40}$", action)
+        for expected in (
+            "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+            "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+            "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+            "dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1",
+            "Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a",
+        ):
+            self.assertIn(expected, uses)
         toolchain = self.root / "rust-toolchain.toml"
         self.assertTrue(toolchain.is_file())
         self.assertIn('channel = "1.100.1"', toolchain.read_text(encoding="utf-8"))
