@@ -4,6 +4,12 @@ GitHub Actions is the primary release path. `.github/workflows/zh-sync.yml`
 keeps this public repository in sync with upstream
 `Androtim/MiniXS-Launcher` releases and publishes `vX.Y.Z-zh.N` builds.
 
+- Repository: <https://github.com/dansha242/minixs-launcher-zh>
+- Workflow: <https://github.com/dansha242/minixs-launcher-zh/actions/workflows/zh-sync.yml>
+- Latest release: <https://github.com/dansha242/minixs-launcher-zh/releases/latest>
+- Manual rebuild: run the workflow with `force_rebuild=true`; it publishes the
+  next `zh.N` revision without changing the upstream base version.
+
 ## Installed target
 
 - Executable: `D:\启动器\MiniXS Launcher\minivi-launcher.exe`
@@ -37,5 +43,6 @@ keeps this public repository in sync with upstream
    and `npx tauri build --bundles nsis`.
 8. Publish the three updater assets and mark the Chinese release as latest.
 9. The local heartbeat task is only a repair assistant for merge conflicts,
-   GitHub Models outages, or failed workflow runs.
+   GitHub Models outages, or failed workflow runs. It must not duplicate a
+   successful Actions release or replace the installed executable.
 
