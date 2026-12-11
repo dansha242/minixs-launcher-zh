@@ -9,7 +9,11 @@ from pathlib import Path
 
 _BASE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _ENV_TOKEN_RE = re.compile(r"\b(?:LARP|VICTORY|MINIVI)_[A-Z0-9_]+\b")
-_PLACEHOLDER_RE = re.compile(r"\{[^{}]+\}")
+_PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
+_PERCENT_TOKEN_RE = re.compile(r"%[A-Za-z0-9_()]+%")
+_PATH_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:%[A-Za-z0-9_]+%|[A-Za-z0-9_.-]+)(?:\\[A-Za-z0-9_.%-]+)+"
+)
 _FILE_TOKEN_RE = re.compile(
     r"\b[A-Za-z0-9_.-]+\.(?:exe|dll|asi|json|toml|ini|log|txt|csv|zip|sh|bat|cmd|rs|tsx?|jsx?|css|html)\b",
     re.IGNORECASE,
@@ -101,18 +105,19 @@ def _has_ui_context(line: str) -> bool:
     )
 
 
-def _should_include(value: str, line: str) -> bool:
+def _should_include(value: str, line: str, allow_single_word: bool = False) -> bool:
     text = _normalize_key(value)
     if len(text) < 3 or _looks_technical(text):
         return False
     letters = re.findall(r"[A-Za-z]{2,}", text)
-    return len(letters) >= 2 or _has_ui_context(line)
+    return len(letters) >= 2 or allow_single_word or _has_ui_context(line)
 
 
 def extract_added_ui_strings(diff_text: str) -> list[str]:
     current_file = ""
     found: list[str] = []
     seen: set[str] = set()
+    added_by_file: dict[str, list[str]] = {}
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("+++ "):
             current_file = raw_line[4:].removeprefix("b/")
@@ -126,18 +131,28 @@ def extract_added_ui_strings(diff_text: str) -> list[str]:
         line = raw_line[1:].strip()
         if not line or line.startswith(("//", "/*", "*")):
             continue
+        added_by_file.setdefault(current_file, []).append(line)
 
         candidates = [
-            match.group(1).strip()
+            (match.group(1).strip(), True)
             for match in re.finditer(r">([^<>{}]+)<", line)
         ]
         candidates.extend(
-            match.group(2)
+            (match.group(2), False)
             for match in re.finditer(r"([\"'`])(.*?)(?<!\\)\1", line)
         )
-        for candidate in candidates:
+        for candidate, is_jsx_text in candidates:
             text = _normalize_key(candidate)
-            if not _should_include(text, line) or text in seen:
+            if not _should_include(text, line, allow_single_word=is_jsx_text) or text in seen:
+                continue
+            seen.add(text)
+            found.append(text)
+
+    for lines in added_by_file.values():
+        joined = "\n".join(lines)
+        for match in re.finditer(r">([^<>{}]+)<", joined, re.DOTALL):
+            text = _normalize_key(match.group(1))
+            if not _should_include(text, joined, allow_single_word=True) or text in seen:
                 continue
             seen.add(text)
             found.append(text)
@@ -179,6 +194,14 @@ def validate_translation(source: str, target: str, glossary: list[str]) -> list[
     for token in _FILE_TOKEN_RE.findall(source):
         if token not in target:
             errors.append(f"file token missing: {token}")
+
+    for token in _PERCENT_TOKEN_RE.findall(source):
+        if token not in target:
+            errors.append(f"environment placeholder missing: {token}")
+
+    for token in _PATH_TOKEN_RE.findall(source):
+        if token not in target:
+            errors.append(f"path token missing: {token}")
 
     source_placeholders = Counter(_PLACEHOLDER_RE.findall(source))
     target_placeholders = Counter(_PLACEHOLDER_RE.findall(target))

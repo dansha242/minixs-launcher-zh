@@ -32,26 +32,28 @@ jobs:
 
     steps:
       - name: Checkout Chinese release repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87082 # v5
         with:
           python-version: "3.12"
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable action
+        with:
+          toolchain: "1.100.1"
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
 
@@ -133,7 +135,7 @@ jobs:
         run: |
           $missing = Get-Content .zh-missing.json -Raw | ConvertFrom-Json
           if ($missing.Count -gt 0) {
-            python scripts/translate_missing.py --input .zh-missing.json --memory scripts/zh_final.json --glossary scripts/localization_glossary.json
+            python -m scripts.translate_missing --input .zh-missing.json --memory scripts/zh_final.json --glossary scripts/localization_glossary.json
           } else {
             Write-Host "No new UI strings require translation."
           }
@@ -151,6 +153,7 @@ jobs:
           npm test
           npm run typecheck
           npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Build Windows installer and portable executable
         if: steps.release.outputs.skip != '1'
@@ -197,8 +200,8 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
         run: |
-          git tag $env:RELEASE_TAG
-          git push origin $env:RELEASE_TAG
+          $target = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Could not resolve release target commit." }
           $notes = @"
           跟随官方 Androtim/MiniXS-Launcher $env:UPSTREAM_TAG 自动构建的中文版。
 
@@ -214,5 +217,6 @@ jobs:
             --repo $env:GITHUB_REPOSITORY `
             --title "MiniXS 启动器 $env:VERSION" `
             --notes $notes `
+            --target $target `
             --latest
 

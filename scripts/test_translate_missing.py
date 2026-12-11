@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +51,17 @@ class TranslationQueueTests(unittest.TestCase):
                 json.loads(path.read_text(encoding="utf-8")),
                 {"Existing": "已有", "New": "新增"},
             )
+
+    def test_module_entrypoint_is_runnable_from_repo_root(self):
+        project_root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [sys.executable, "-m", "scripts.translate_missing", "--help"],
+            cwd=project_root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,17 @@ class UiCoverageTests(unittest.TestCase):
             ["New launch option", "Open advanced settings"],
         )
 
+    def test_extract_catches_single_word_and_multiline_jsx_text(self):
+        inline = "+++ b/src/components/Example.tsx\n+<button>Download</button>\n"
+        multiline = (
+            "+++ b/src/components/Example.tsx\n"
+            "+<button>\n"
+            "+  Download\n"
+            "+</button>\n"
+        )
+        self.assertEqual(extract_added_ui_strings(inline), ["Download"])
+        self.assertEqual(extract_added_ui_strings(multiline), ["Download"])
+
     def test_missing_translation_uses_normalized_memory_keys(self):
         memory = {"Already translated": "已翻译"}
         self.assertEqual(
@@ -105,6 +116,15 @@ class UiCoverageTests(unittest.TestCase):
         self.assertTrue(any("MiniXS.exe" in error for error in errors))
         self.assertTrue(any("LARP_CACHE_DIR" in error for error in errors))
         self.assertTrue(any("{path}" in error for error in errors))
+
+    def test_translation_preserves_empty_placeholder_and_windows_paths(self):
+        source = "Open {} at %LOCALAPPDATA%\\victory\\logs"
+        valid = "打开 {}，位置 %LOCALAPPDATA%\\victory\\logs"
+        invalid = "打开，位置 %LOCALAPPDATA%\\胜利\\日志"
+        self.assertEqual(validate_translation(source, valid, []), [])
+        errors = validate_translation(source, invalid, [])
+        self.assertTrue(any("{}" in error for error in errors))
+        self.assertTrue(any("%LOCALAPPDATA%\\victory\\logs" in error for error in errors))
 
     def test_load_translation_memory_rejects_non_string_values(self):
         with tempfile.TemporaryDirectory() as temp:
