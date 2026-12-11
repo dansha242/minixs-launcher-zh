@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -110,6 +112,38 @@ class UiCoverageTests(unittest.TestCase):
             path.write_text(json.dumps({"English": "中文", "bad": 1}), encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_translation_memory(path)
+
+    def test_detect_missing_cli_writes_json_array(self):
+        project_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            diff = root / "change.patch"
+            memory = root / "memory.json"
+            output = root / "missing.json"
+            diff.write_text(
+                "+++ b/src/components/Example.tsx\n"
+                "+<span>New launch option</span>\n",
+                encoding="utf-8",
+            )
+            memory.write_text("{}", encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(project_root / "scripts" / "localization_sync.py"),
+                    "detect-missing",
+                    "--diff-file",
+                    str(diff),
+                    "--memory",
+                    str(memory),
+                    "--output",
+                    str(output),
+                ],
+                cwd=project_root,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), ["New launch option"])
 
 
 if __name__ == "__main__":

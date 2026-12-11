@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from collections import Counter
@@ -187,3 +188,53 @@ def validate_translation(source: str, target: str, glossary: list[str]) -> list[
     for placeholder in target_placeholders.keys() - source_placeholders.keys():
         errors.append(f"unexpected placeholder: {placeholder}")
     return errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    detect = subparsers.add_parser("detect-missing")
+    detect.add_argument("--diff-file", required=True, type=Path)
+    detect.add_argument("--memory", required=True, type=Path)
+    detect.add_argument("--output", required=True, type=Path)
+
+    rewrite = subparsers.add_parser("rewrite-version")
+    rewrite.add_argument("--root", required=True, type=Path)
+    rewrite.add_argument("--version", required=True)
+
+    next_revision = subparsers.add_parser("next-revision")
+    next_revision.add_argument("--base", required=True)
+    next_revision.add_argument("--tags-file", required=True, type=Path)
+    next_revision.add_argument("--force", action="store_true")
+
+    args = parser.parse_args()
+    if args.command == "detect-missing":
+        strings = extract_added_ui_strings(args.diff_file.read_text(encoding="utf-8"))
+        memory = load_translation_memory(args.memory)
+        missing = missing_translations(strings, memory)
+        args.output.write_text(
+            json.dumps(missing, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        print(f"Detected {len(missing)} missing translations.")
+        return 0
+    if args.command == "rewrite-version":
+        rewrite_project_versions(args.root, args.version)
+        print(args.version)
+        return 0
+    if args.command == "next-revision":
+        tags = [
+            line.strip()
+            for line in args.tags_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        revision = next_zh_revision(tags, args.base, args.force)
+        print("" if revision is None else str(revision))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
