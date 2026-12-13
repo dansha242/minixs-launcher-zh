@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: write
-  models: read
 
 concurrency:
   group: minixs-zh-release
@@ -130,8 +129,10 @@ jobs:
       - name: Translate missing UI strings
         if: steps.release.outputs.skip != '1'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ZH_TRANSLATION_MODEL: ${{ vars.ZH_TRANSLATION_MODEL || 'openai/gpt-4.1-mini' }}
+          ZH_TRANSLATION_PROVIDER: ${{ vars.ZH_TRANSLATION_PROVIDER || 'google' }}
+          ZH_TRANSLATION_MODEL: ${{ vars.ZH_TRANSLATION_MODEL || 'gpt-4.1-mini' }}
+          ZH_TRANSLATION_ENDPOINT: ${{ vars.ZH_TRANSLATION_ENDPOINT }}
+          ZH_TRANSLATION_TOKEN: ${{ secrets.ZH_TRANSLATION_TOKEN }}
         run: |
           $missing = Get-Content .zh-missing.json -Raw | ConvertFrom-Json
           if ($missing.Count -gt 0) {
@@ -207,7 +208,7 @@ jobs:
 
           - 中文版本：$env:VERSION
           - 包含安装器、便携版和 SHA-256 校验和
-          - 新增静态 UI 文案由翻译记忆与 GitHub Models 自动补齐
+          - 新增静态 UI 文案由翻译记忆与可配置翻译服务自动补齐
           - 远程 QA 用户内容、历史日志和技术标识保持原文
           "@
           gh release create $env:RELEASE_TAG `

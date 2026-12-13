@@ -4,7 +4,9 @@ import argparse
 import json
 import os
 import re
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -14,7 +16,29 @@ from scripts.localization_sync import validate_translation
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROMPT_PATH = SCRIPT_DIR / "zh_translation_prompt.txt"
 DEFAULT_GLOSSARY_PATH = SCRIPT_DIR / "localization_glossary.json"
-DEFAULT_ENDPOINT = "https://models.github.ai/inference/chat/completions"
+DEFAULT_GOOGLE_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
+DEFAULT_PROVIDER = "google"
+
+_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_GOOGLE_TOKEN_RE = re.compile(
+    r"\$\{[^{}]+\}"
+    r"|\{[^{}]*\}"
+    r"|%[A-Za-z0-9_()]+%"
+    r"|\b(?:LARP|VICTORY|MINIVI)_[A-Z0-9_]+\b"
+    r"|\b[A-Za-z0-9_.-]+\.(?:exe|dll|asi|json|toml|ini|log|txt|csv|zip|sh|bat|cmd|rs|tsx?|jsx?|css|html)\b"
+    r"|(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+)(?:\\[A-Za-z0-9_.%-]+)+"
+    r"|(?<![\w-])--[A-Za-z0-9][A-Za-z0-9._-]*"
+    r"|\b[A-Za-z_][A-Za-z0-9_]*::[A-Za-z_][A-Za-z0-9_]*\b"
+    r"|\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b"
+    r"|\bv?\d+(?:\.\d+)+[A-Za-z0-9.+-]*\b",
+    re.IGNORECASE,
+)
+_TECHNICAL_SOURCE_RE = re.compile(
+    r"\b(?:pub\s+(?:fn|struct|enum|const)|serde\s*\(|to_owned\s*\(|vec!\s*\[)"
+    r"|(?:Option|Result|Vec)\s*<"
+    r"|\.padStart\s*\("
+    r"|\\n"
+)
 
 
 def _load_glossary(path: Path = DEFAULT_GLOSSARY_PATH) -> list[str]:
@@ -80,19 +104,140 @@ def merge_translation_memory(path: Path, additions: dict[str, str]) -> None:
         raise ValueError("translation memory must be a JSON string object")
     current.update(additions)
     path.write_text(
-        json.dumps(dict(sorted(current.items())), ensure_ascii=False, indent=2) + "\n",
+        json.dumps(current, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
         newline="\n",
     )
 
 
-def request_translations(
+def _protect_tokens(source: str, glossary: list[str]) -> tuple[str, dict[str, str]]:
+    replacements: dict[str, str] = {}
+
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        sentinel = f"ZXQTOKEN{len(replacements)}QXZ"
+        replacements[sentinel] = token
+        return sentinel
+
+    tokens = {token for token in glossary if token}
+    tokens.update(match.group(0) for match in _GOOGLE_TOKEN_RE.finditer(source))
+    if not tokens:
+        return source, replacements
+    pattern = re.compile(
+        "|".join(re.escape(token) for token in sorted(tokens, key=len, reverse=True))
+    )
+    return pattern.sub(replace, source), replacements
+
+
+def _restore_tokens(translated: str, replacements: dict[str, str]) -> str:
+    restored = translated
+    for sentinel, token in replacements.items():
+        if sentinel not in restored:
+            raise ValueError(f"translation dropped protected token {token!r}")
+        restored = restored.replace(sentinel, token)
+    return restored
+
+
+def _should_keep_source(source: str) -> bool:
+    text = source.strip()
+    if not text or _CJK_RE.search(text):
+        return True
+    if text in {"Option", "Result", "Vec"} or _GOOGLE_TOKEN_RE.fullmatch(text):
+        return True
+    if text.startswith(("--", "#[", "Option<", "Result<", "Vec<")):
+        return True
+    return bool(_TECHNICAL_SOURCE_RE.search(text))
+
+
+def parse_google_translation_response(text: str) -> str:
+    payload = json.loads(text)
+    try:
+        translated = "".join(
+            segment[0]
+            for segment in payload[0]
+            if isinstance(segment, list) and segment and isinstance(segment[0], str)
+        ).strip()
+    except (IndexError, TypeError) as error:
+        raise RuntimeError(f"unexpected Google Translate response: {payload!r}") from error
+    if not translated:
+        raise RuntimeError("Google Translate returned no text")
+    return translated
+
+
+def _google_translate_once(
+    source: str,
+    endpoint: str,
+    glossary: list[str],
+) -> str:
+    if _should_keep_source(source):
+        return source
+
+    protected, replacements = _protect_tokens(source, glossary)
+    query = urllib.parse.urlencode(
+        {
+            "client": "gtx",
+            "sl": "en",
+            "tl": "zh-CN",
+            "dt": "t",
+            "q": protected,
+        }
+    )
+    separator = "&" if "?" in endpoint else "?"
+    request = urllib.request.Request(
+        f"{endpoint}{separator}{query}",
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 MiniXS-Launcher-ZH-Sync/1",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=45) as response:
+        translated = parse_google_translation_response(response.read().decode("utf-8"))
+    translated = _restore_tokens(translated, replacements)
+    errors = validate_translation(source, translated, glossary)
+    if errors:
+        raise ValueError(
+            f"translation for {source!r} failed validation: {'; '.join(errors)}"
+        )
+    return translated
+
+
+def request_google_translations(
+    strings: list[str],
+    glossary: list[str],
+    endpoint: str = DEFAULT_GOOGLE_ENDPOINT,
+) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for index, source in enumerate(strings):
+        for attempt in range(5):
+            try:
+                result[source] = _google_translate_once(source, endpoint, glossary)
+                break
+            except urllib.error.HTTPError as error:
+                detail = error.read().decode("utf-8", errors="replace")[:1000]
+                if error.code not in {429, 500, 502, 503, 504} or attempt == 4:
+                    raise RuntimeError(
+                        f"Google Translate HTTP {error.code}: {detail}"
+                    ) from error
+            except (urllib.error.URLError, TimeoutError) as error:
+                if attempt == 4:
+                    raise RuntimeError(f"Google Translate request failed: {error}") from error
+            time.sleep(1.5 * (attempt + 1))
+        if index + 1 < len(strings):
+            time.sleep(0.15)
+    return result
+
+
+def request_openai_translations(
     strings: list[str],
     model: str,
     token: str,
     glossary: list[str],
-    endpoint: str = DEFAULT_ENDPOINT,
+    endpoint: str,
 ) -> dict[str, str]:
+    if not endpoint:
+        raise RuntimeError("an OpenAI-compatible translation endpoint is required")
+    if not token:
+        raise RuntimeError("a translation API token is required")
     prompt = build_translation_prompt(strings, glossary)
     payload = json.dumps(
         {
@@ -124,9 +269,9 @@ def request_translations(
             body = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")[:1000]
-        raise RuntimeError(f"GitHub Models HTTP {error.code}: {detail}") from error
+        raise RuntimeError(f"translation endpoint HTTP {error.code}: {detail}") from error
     except urllib.error.URLError as error:
-        raise RuntimeError(f"GitHub Models request failed: {error}") from error
+        raise RuntimeError(f"translation request failed: {error}") from error
     try:
         content = body["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as error:
@@ -140,12 +285,17 @@ def main() -> int:
     parser.add_argument("--memory", required=True, type=Path)
     parser.add_argument("--glossary", type=Path, default=DEFAULT_GLOSSARY_PATH)
     parser.add_argument(
+        "--provider",
+        choices=("google", "openai"),
+        default=os.environ.get("ZH_TRANSLATION_PROVIDER", DEFAULT_PROVIDER),
+    )
+    parser.add_argument(
         "--model",
-        default=os.environ.get("ZH_TRANSLATION_MODEL", "openai/gpt-4.1-mini"),
+        default=os.environ.get("ZH_TRANSLATION_MODEL", "gpt-4.1-mini"),
     )
     parser.add_argument(
         "--endpoint",
-        default=os.environ.get("ZH_MODELS_ENDPOINT", DEFAULT_ENDPOINT),
+        default=os.environ.get("ZH_TRANSLATION_ENDPOINT", ""),
     )
     parser.add_argument("--batch-size", type=int, default=40)
     args = parser.parse_args()
@@ -157,16 +307,27 @@ def main() -> int:
         print("No missing translations.")
         return 0
 
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("GITHUB_TOKEN is required for GitHub Models")
     glossary = _load_glossary(args.glossary)
     additions: dict[str, str] = {}
-    for offset in range(0, len(strings), args.batch_size):
-        batch = strings[offset : offset + args.batch_size]
-        additions.update(
-            request_translations(batch, args.model, token, glossary, args.endpoint)
+    if args.provider == "google":
+        endpoint = args.endpoint or DEFAULT_GOOGLE_ENDPOINT
+        additions.update(request_google_translations(strings, glossary, endpoint))
+    else:
+        token = (
+            os.environ.get("ZH_TRANSLATION_TOKEN", "").strip()
+            or os.environ.get("GITHUB_TOKEN", "").strip()
         )
+        for offset in range(0, len(strings), args.batch_size):
+            batch = strings[offset : offset + args.batch_size]
+            additions.update(
+                request_openai_translations(
+                    batch,
+                    args.model,
+                    token,
+                    glossary,
+                    args.endpoint,
+                )
+            )
     merge_translation_memory(args.memory, additions)
     print(f"Merged {len(additions)} translated UI strings.")
     return 0

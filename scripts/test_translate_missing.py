@@ -8,8 +8,12 @@ import unittest
 from pathlib import Path
 
 from scripts.translate_missing import (
+    _protect_tokens,
+    _restore_tokens,
+    _should_keep_source,
     build_translation_prompt,
     merge_translation_memory,
+    parse_google_translation_response,
     parse_translation_response,
 )
 
@@ -45,12 +49,14 @@ class TranslationQueueTests(unittest.TestCase):
     def test_merge_translation_memory_preserves_existing_entries(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "zh_final.json"
-            path.write_text(json.dumps({"Existing": "已有"}), encoding="utf-8")
-            merge_translation_memory(path, {"New": "新增"})
-            self.assertEqual(
-                json.loads(path.read_text(encoding="utf-8")),
-                {"Existing": "已有", "New": "新增"},
+            path.write_text(
+                json.dumps({"Existing": "已有", "Second": "第二"}),
+                encoding="utf-8",
             )
+            merge_translation_memory(path, {"New": "新增"})
+            merged = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(merged, {"Existing": "已有", "Second": "第二", "New": "新增"})
+            self.assertEqual(list(merged), ["Existing", "Second", "New"])
 
     def test_module_entrypoint_is_runnable_from_repo_root(self):
         project_root = Path(__file__).resolve().parent.parent
@@ -62,6 +68,25 @@ class TranslationQueueTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_google_translation_response_joins_segments(self):
+        response = '[ [["启动前", "Preload ", null], ["预加载着色器", "Shaders", null]], null, "en" ]'
+        self.assertEqual(parse_google_translation_response(response), "启动前预加载着色器")
+
+    def test_google_token_masking_round_trips(self):
+        source = "Run MiniXS.exe with {path} and LARP_GPU_MODE on GPU"
+        protected, replacements = _protect_tokens(source, ["MiniXS.exe", "GPU"])
+        self.assertNotIn("MiniXS.exe", protected)
+        self.assertNotIn("{path}", protected)
+        self.assertNotIn("LARP_GPU_MODE", protected)
+        self.assertEqual(_restore_tokens(protected, replacements), source)
+
+    def test_google_keeps_code_fragments_unchanged(self):
+        self.assertTrue(_should_keep_source("Option::is_none"))
+        self.assertTrue(_should_keep_source("--set ${prefix}FULLSCREEN=1"))
+        self.assertTrue(_should_keep_source("v2.2.0"))
+        self.assertFalse(_should_keep_source("Window Borderless Fullscreen"))
+        self.assertFalse(_should_keep_source("Stored in ${launcherDataDir}"))
 
 
 if __name__ == "__main__":

@@ -17,6 +17,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("python -m scripts.translate_missing", self.workflow)
         self.assertNotIn("python scripts/translate_missing.py", self.workflow)
 
+    def test_translation_provider_is_configurable_without_retired_models_api(self):
+        self.assertIn("ZH_TRANSLATION_PROVIDER", self.workflow)
+        self.assertIn("ZH_TRANSLATION_TOKEN", self.workflow)
+        self.assertNotIn("models.github.ai", self.workflow)
+        self.assertNotIn("models: read", self.workflow)
+
     def test_release_job_runs_rust_tests(self):
         self.assertIn(
             "cargo test --manifest-path src-tauri/Cargo.toml --lib",

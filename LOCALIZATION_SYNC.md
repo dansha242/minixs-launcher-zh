@@ -25,7 +25,12 @@ keeps this public repository in sync with upstream
 2. If a release for that upstream base already exists, stop; manual dispatch
    with `force_rebuild=true` creates the next `zh.N` revision.
 3. Fetch and merge the upstream tag on `main`; a conflict fails the workflow.
-4. Detect and translate newly added static UI strings:
+4. Detect and translate newly added static UI strings with the translation
+   memory plus the configured provider. The default is the keyless Google
+   Translate endpoint because GitHub Models was retired on July 30, 2026.
+   Set `ZH_TRANSLATION_PROVIDER=openai`, `ZH_TRANSLATION_ENDPOINT`, and the
+   `ZH_TRANSLATION_TOKEN` secret to use any OpenAI-compatible provider instead.
+   The workflow scans:
    - `src/i18n/`
    - `src/main.tsx`
    - `scripts/generate_zh_dict.py`
