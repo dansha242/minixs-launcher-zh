@@ -38,7 +38,8 @@ use crate::config::{
     effective_frame_gen_type, ensure_builtin_profiles, existing_legacy_victory_cache_dir,
     f10_sync_file_path, has_explicit_launcher_sync_disabled,
     import_save_folder as import_save_folder_files, is_builtin_profile_id, is_minivi_v2_version,
-    list_save_backups as list_save_backup_entries, load_config_from, migrate_config_rt_modes,
+    launcher_data_dir, list_save_backups as list_save_backup_entries, load_config_from,
+    migrate_config_rt_modes,
     normalize_perf_log_share_mode, reconcile_builtin_profiles_for_version,
     record_minivi_version_launch, resolve_data_dir,
     restore_save_backup as restore_save_backup_files, sanitize_extra_vars, save_config_to,
@@ -148,6 +149,8 @@ pub struct BootstrapState {
     pub platform: String,
     pub initial_tab: Option<String>,
     pub relaunched_after_update: bool,
+    pub portable_mode: bool,
+    pub launcher_data_dir: String,
 }
 
 /// Before the game starts under Wine or Proton: a prefix, AMD FSR and the shader compiler.
@@ -199,12 +202,22 @@ async fn ensure_linux_deps(app: &AppHandle, build_exe: &Path) -> Result<(), Stri
     result
 }
 
+/// Explorer's `/select` switch for `path`, as it has to stand on the command
+/// line: the quotes go around the path alone. Quoted as a whole, which is
+/// what `Command::arg` does to a path with a space in it, Explorer does not
+/// read the switch and opens Documents instead.
+#[cfg(any(windows, test))]
+fn explorer_select_arg(path: &Path) -> String {
+    format!("/select,\"{}\"", path.display())
+}
+
 fn open_in_file_manager(path: &Path, select: bool) {
     #[cfg(windows)]
     {
         if select {
+            use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("explorer.exe")
-                .arg(format!("/select,{}", path.display()))
+                .raw_arg(explorer_select_arg(path))
                 .spawn();
         } else {
             let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
@@ -450,6 +463,8 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         platform: std::env::consts::OS.to_owned(),
         initial_tab,
         relaunched_after_update,
+        portable_mode: crate::config::is_portable_mode(),
+        launcher_data_dir: launcher_data_dir().to_string_lossy().into_owned(),
     })
 }
 
@@ -1535,6 +1550,23 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         Some(&build.version),
     );
     let mut extra_env = build_play_env(&runtime_home, &effective_settings);
+    if crate::config::is_portable_mode() {
+        let portable_logs = launcher_data_dir().join("logs");
+        let _ = std::fs::create_dir_all(&portable_logs);
+        let portable_logs_str = portable_logs.to_string_lossy().into_owned();
+        if !extra_env
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("LARP_LOG_DIR"))
+        {
+            extra_env.push(("LARP_LOG_DIR".to_owned(), portable_logs_str.clone()));
+        }
+        if !extra_env
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("VICTORY_LOG_DIR"))
+        {
+            extra_env.push(("VICTORY_LOG_DIR".to_owned(), portable_logs_str));
+        }
+    }
     if is_lab_run {
         apply_portwatch_lab_isolation(&mut play_args, &mut extra_env);
         extra_env.retain(|(k, _)| {
@@ -1685,11 +1717,46 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     // Crowdsourced pipeline hash sync: non-blocking, throttled to 6h, 5s timeout, never fails launch.
     crate::pipelines::sync_before_launch_non_blocking(&cfg).await;
 
-    let phase = if cfg.launch_settings.preload_before_launch {
-        ProcessPhase::Preloading
-    } else {
-        ProcessPhase::Running
-    };
+    // `play --preload` warms the pipelines and exits cleanly (`LARP_PRELOAD=1`): it never
+    // starts the game. Run it as the warmup step and queue the same `play` without the flag,
+    // or Play only ever shows "loading cached pipelines" and closes (#11).
+    if cfg.launch_settings.preload_before_launch {
+        let game_args = play_args_without_preload(&play_args);
+        let (lab_run_id, play_session) = {
+            let mut guard = state.runner.lock().await;
+            (guard.active_lab_run_id.take(), guard.active_play_session.take())
+        };
+        let followup = PendingPlayLaunch {
+            exe_path: build_exe.clone(),
+            args: game_args.clone(),
+            extra_env: extra_env.clone(),
+            task_label: play_label,
+            // Not the per-build `shaders` warmup: nothing to record for the build.
+            build_sha: None,
+            lab_run_id,
+            play_session: play_session.map(|mut sess| {
+                sess.launch_args = game_args;
+                sess
+            }),
+            presentmon_capture,
+            launch_game_after: true,
+            warm_used_after_preload: false,
+            warm_used_in_progress: false,
+        };
+        return spawn_managed_process_with_followup(
+            app,
+            state.runner.clone(),
+            build_exe,
+            play_args,
+            extra_env,
+            ProcessPhase::Preloading,
+            "Preloading shaders before launch".to_owned(),
+            true,
+            Some(followup),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"));
+    }
 
     spawn_managed_process(
         app,
@@ -1697,12 +1764,22 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         build_exe,
         play_args,
         extra_env,
-        phase,
+        ProcessPhase::Running,
         play_label,
         true,
     )
     .await
     .map_err(|e| format!("{e:#}"))
+}
+
+/// The `play` arguments that start the game: those of the preload pass without `--preload`,
+/// which makes the runtime warm its pipelines and exit.
+fn play_args_without_preload(play_args: &[String]) -> Vec<String> {
+    play_args
+        .iter()
+        .filter(|a| a.as_str() != "--preload")
+        .cloned()
+        .collect()
 }
 
 #[tauri::command]
@@ -2537,6 +2614,12 @@ async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundle
 
 #[tauri::command]
 async fn open_victory_logs_folder() -> Result<(), String> {
+    if crate::config::is_portable_mode() {
+        let portable_logs = launcher_data_dir().join("logs");
+        let _ = std::fs::create_dir_all(&portable_logs);
+        open_in_file_manager(&portable_logs, false);
+        return Ok(());
+    }
     let larp_logs = crate::config::larp_home_dir().join("logs");
     let victory_logs = victory_home_dir().join("logs");
     let dir = if larp_logs.is_dir() && !crate::logs::list_victory_logs_in(&larp_logs).is_empty() {
@@ -4296,4 +4379,48 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running MiniVI Launcher");
+}
+
+#[cfg(test)]
+mod explorer_select_tests {
+    use super::explorer_select_arg;
+    use std::path::Path;
+
+    #[test]
+    fn quotes_go_around_the_path_alone() {
+        let path = Path::new(r"C:\Users\Some User\AppData\Local\minivi-launcher\reports\r.zip");
+        assert_eq!(
+            explorer_select_arg(path),
+            r#"/select,"C:\Users\Some User\AppData\Local\minivi-launcher\reports\r.zip""#
+        );
+    }
+}
+
+#[cfg(test)]
+mod play_args_tests {
+    use super::play_args_without_preload;
+
+    #[test]
+    fn game_launch_after_preload_drops_only_the_preload_flag() {
+        let preload: Vec<String> = [
+            "play",
+            "game.exe",
+            "--series-s",
+            "--fps",
+            "60",
+            "--preload",
+            "--set",
+            "LARP_HW_RT=0",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let game = play_args_without_preload(&preload);
+        assert!(!game.iter().any(|a| a == "--preload"));
+        assert_eq!(game.len(), preload.len() - 1);
+        assert_eq!(game[..5], preload[..5]);
+        assert_eq!(game[5..], preload[6..]);
+        // Nothing to drop: unchanged.
+        assert_eq!(play_args_without_preload(&game), game);
+    }
 }

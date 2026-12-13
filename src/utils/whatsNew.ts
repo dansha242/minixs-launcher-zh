@@ -187,7 +187,8 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Fixed Ultrawide 'Native / Desktop (Ultrawide safe)' launching at 4K (3840x2160): MiniXS v2.0+ builds now explicitly pass --res native so ultrawide monitors (21:9 / 32:9) resolve their real desktop resolution automatically.",
-  "Linux AMD GPU & vkd3d-proton guards: automatically defaults AMD_VULKAN_ICD=RADV on AMD Linux GPUs when unset, and strips pipeline_library_app_cache from non-user-explicit VKD3D_CONFIG values when LARP_PIPELINE_BLOBS=0 is active.",
-  "Added MiniXS v2.1.2-rc.8 Advanced Troubleshooting toggle for the dedicated raw-input mouse thread (default on; emits LARP_MOUSE_RAW_THREAD=0 only when unchecked) with f10-sync.json support.",
+  "Fixed Linux exit code 126 (Permission denied under umu/Proton): downloaded, built, and launched MiniXS binaries now automatically receive execute (0755) permissions on Linux, plus a new MiniXS Doctor MXS-105 rule for execute/noexec issues.",
+  "Added Display Mode selector (Windowed / Borderless Windowed / Fullscreen) for MiniXS v2.2.0+, HDR HUD Paper-White (nits) tuning, CPU Core Placement (CCD0 / All + background core offload for v2.1.3-rc.1+), and Wave64 LDS compatibility toggle — all wired into two-way F10 sync.",
+  "Added Portable Mode: place a portable.txt file next to the launcher executable (or pass --portable) to store config, builds, reports, and logs in portable-data/ beside the launcher instead of AppData.",
+  "Integrated community fixes: revealing exported report zips now works cleanly when user paths contain spaces, and 'Preload Shaders Before Launch' now chains straight into launching the game once preload finishes.",
 ];

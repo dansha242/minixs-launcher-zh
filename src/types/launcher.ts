@@ -61,7 +61,12 @@ export interface LaunchSettings {
   ray_tracing: boolean;
   ray_tracing_mode?: "off" | "sw" | "hw" | string;
   fullscreen: boolean;
+  display_mode?: "windowed" | "borderless" | "fullscreen" | string;
   hdr?: boolean;
+  hdr_hud_nits?: number | null;
+  cpu_cores?: "auto" | "ccd0" | "all" | string;
+  cpu_cores_bg?: boolean | null;
+  lds_meet_all?: boolean;
   stats_overlay: boolean;
   overlay_mode?: "off" | "full" | "mini" | string;
   overlay_corner?: "tl" | "tr" | "bl" | "br" | string;
@@ -506,6 +511,8 @@ export interface BootstrapState {
   platform: "windows" | "linux" | string;
   initial_tab: NavTab | null;
   relaunched_after_update: boolean;
+  portable_mode?: boolean;
+  launcher_data_dir?: string;
 }
 
 export interface ClearCacheResult {

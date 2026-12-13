@@ -40,6 +40,8 @@ interface SidebarProps {
   refreshingOnline: boolean;
   onRefreshOnlineCount: () => void;
   launcherVersion: string;
+  portableMode?: boolean;
+  launcherDataDir?: string;
   launcherUpdate: LauncherUpdateInfo | null;
   launcherUpdateProgress: LauncherUpdateProgress | null;
   checkingUpdate: boolean;
@@ -64,6 +66,8 @@ export function Sidebar({
   refreshingOnline,
   onRefreshOnlineCount,
   launcherVersion,
+  portableMode,
+  launcherDataDir,
   launcherUpdate,
   launcherUpdateProgress,
   checkingUpdate,
@@ -167,6 +171,19 @@ export function Sidebar({
           <div className="rail-name">MiniXS</div>
           <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
             <span className="rail-ver mono">v{launcherVersion}</span>
+            {portableMode && (
+              <span
+                className="muted-pill"
+                style={{ fontSize: 10, padding: "1px 5px" }}
+                title={
+                  launcherDataDir
+                    ? `Portable Mode active — storing config, builds, and logs in ${launcherDataDir}`
+                    : "Portable Mode active (portable.txt / --portable)"
+                }
+              >
+                Portable
+              </span>
+            )}
             {launcherUpdate?.update_available && (
               <span
                 className="rail-dot-accent"

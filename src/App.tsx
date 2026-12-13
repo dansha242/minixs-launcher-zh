@@ -1711,6 +1711,8 @@ export default function App() {
           refreshingOnline={refreshingOnline}
           onRefreshOnlineCount={() => refreshOnlineCount(true)}
           launcherVersion={state.launcher_version}
+          portableMode={state.portable_mode}
+          launcherDataDir={state.launcher_data_dir}
           launcherUpdate={launcherUpdate}
           launcherUpdateProgress={launcherUpdateProgress}
           checkingUpdate={checkingUpdate}

@@ -392,6 +392,14 @@ pub fn list_victory_logs() -> Vec<LogFileSummary> {
             }
         }
     }
+    if crate::config::is_portable_mode() {
+        let portable_logs = crate::config::launcher_data_dir().join("logs");
+        for item in list_victory_logs_in(&portable_logs) {
+            if !all.iter().any(|existing: &LogFileSummary| existing.path == item.path) {
+                all.push(item);
+            }
+        }
+    }
     all.sort_by(|a, b| {
         log_name_priority(&a.name)
             .cmp(&log_name_priority(&b.name))

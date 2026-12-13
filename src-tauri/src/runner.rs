@@ -1663,6 +1663,9 @@ pub fn build_command(exe_path: &Path, args: &[String], working_dir: Option<&Path
     };
 
     #[cfg(not(windows))]
+    let _ = crate::updater::ensure_executable_permissions(exe_path);
+
+    #[cfg(not(windows))]
     let mut cmd = if is_exe {
         let _ = is_batch;
         let runner_cfg = crate::wine::active_runner();

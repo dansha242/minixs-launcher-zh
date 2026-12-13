@@ -62,11 +62,33 @@ pub struct LaunchSettings {
     /// deserializes as `""` via `#[serde(default)]` so `ray_tracing: true` migrates cleanly.
     #[serde(default)]
     pub ray_tracing_mode: String,
-    /// Starts in fullscreen (`VICTORY_FULLSCREEN=1`).
+    /// Starts in fullscreen (`VICTORY_FULLSCREEN=1`). Kept in sync with `display_mode` for
+    /// backwards compatibility with saved configs (`true` when `display_mode != "windowed"`).
     pub fullscreen: bool,
+    /// Display mode (`""` = infer from legacy `fullscreen`, `"windowed"`, `"borderless"`, or
+    /// `"fullscreen"`). On MiniXS `v2.2.0+` (PR #613), emits `--set LARP_DISPLAY_MODE=<mode>`.
+    #[serde(default)]
+    pub display_mode: String,
     /// Enables HDR10 swapchain output on HDR displays (`LARP_HDR=1`, MiniXS v2.0+).
     #[serde(default)]
     pub hdr: bool,
+    /// Optional HDR HUD paper-white brightness in nits (`80..=1000`, `None` = engine default;
+    /// emits `--set LARP_HDR_HUD_NITS=<n>` when HDR is enabled on MiniXS `v2.1.3+`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_hud_nits: Option<u32>,
+    /// Optional CPU core placement policy on MiniXS `v2.1.3-rc.1+`: `"auto"` (default, unset),
+    /// `"ccd0"`, or `"all"` (`--set LARP_CORES=<ccd0|all>`).
+    #[serde(default = "default_auto")]
+    pub cpu_cores: String,
+    /// Optional CPU background-thread overflow offload (`E-cores` / `CCD1`) on MiniXS
+    /// `v2.1.3-rc.1+`: `None` (engine auto), `Some(true)` (`LARP_CORES_BG=1`), or
+    /// `Some(false)` (`LARP_CORES_BG=0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_cores_bg: Option<bool>,
+    /// Optional Wave64 LDS compatibility toggle (`--set LARP_LDS_MEET_ALL=1` on MiniXS
+    /// `v2.2.0-rc.1+`) for troubleshooting NVIDIA RT dark-area glow artifacts.
+    #[serde(default)]
+    pub lds_meet_all: bool,
     /// Shows the F3 stats overlay on start (`VICTORY_OVERLAY=1`). Kept in sync with `overlay_mode`
     /// for backwards compatibility with saved configs and legacy v1 builds.
     pub stats_overlay: bool,
@@ -177,6 +199,33 @@ fn default_true() -> bool {
     true
 }
 
+pub fn effective_display_mode(settings: &LaunchSettings) -> &'static str {
+    match settings.display_mode.trim().to_ascii_lowercase().as_str() {
+        "windowed" => "windowed",
+        "borderless" => "borderless",
+        "fullscreen" => "fullscreen",
+        _ => {
+            if settings.fullscreen {
+                "borderless"
+            } else {
+                "windowed"
+            }
+        }
+    }
+}
+
+pub fn normalize_hdr_hud_nits(raw: Option<u32>) -> Option<u32> {
+    raw.map(|v| v.clamp(80, 1000))
+}
+
+pub fn normalize_cpu_cores(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ccd0" => "ccd0",
+        "all" => "all",
+        _ => "auto",
+    }
+}
+
 pub fn effective_overlay_mode(settings: &LaunchSettings) -> &'static str {
     match settings.overlay_mode.trim().to_ascii_lowercase().as_str() {
         "off" => "off",
@@ -257,7 +306,12 @@ impl Default for LaunchSettings {
             ray_tracing: false,
             ray_tracing_mode: String::new(),
             fullscreen: false,
+            display_mode: String::new(),
             hdr: false,
+            hdr_hud_nits: None,
+            cpu_cores: "auto".to_owned(),
+            cpu_cores_bg: None,
+            lds_meet_all: false,
             stats_overlay: false,
             overlay_mode: String::new(),
             overlay_corner: "tl".to_owned(),
@@ -1085,11 +1139,7 @@ pub fn is_minivi_v2_1_or_newer(version: Option<&str>) -> bool {
     false
 }
 
-/// Returns `true` when `version` is MiniXS `v2.1.2` or newer (including `v2.1.2-rc.*`,
-/// `v2.1.2-test.*`, `v2.1.3+`, `v2.2+`, local/source builds, or `None` when no tag is pinned).
-/// MiniXS v2.1.2+ adds `LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`,
-/// `LARP_GAMEPAD_HIDE_CURSOR`, and `LARP_WEATHER_FIX`.
-pub fn is_minixs_v2_1_2_or_newer(version: Option<&str>) -> bool {
+fn is_minixs_semver_at_least(version: Option<&str>, min: (u32, u32, u32)) -> bool {
     let Some(raw) = version.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
     };
@@ -1107,11 +1157,34 @@ pub fn is_minixs_v2_1_2_or_newer(version: Option<&str>) -> bool {
                 .and_then(|p| p.parse::<u32>().ok())
                 .unwrap_or(0);
             if (2..2000).contains(&major) {
-                return (major, minor, patch) >= (2, 1, 2);
+                return (major, minor, patch) >= min;
             }
         }
     }
     false
+}
+
+/// Returns `true` when `version` is MiniXS `v2.1.2` or newer (including `v2.1.2-rc.*`,
+/// `v2.1.2-test.*`, `v2.1.3+`, `v2.2+`, local/source builds, or `None` when no tag is pinned).
+/// MiniXS v2.1.2+ adds `LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`,
+/// `LARP_GAMEPAD_HIDE_CURSOR`, and `LARP_WEATHER_FIX`.
+pub fn is_minixs_v2_1_2_or_newer(version: Option<&str>) -> bool {
+    is_minixs_semver_at_least(version, (2, 1, 2))
+}
+
+/// Returns `true` when `version` is MiniXS `v2.1.3` or newer (including `v2.1.3-rc.*`,
+/// `v2.2+`, local/source builds, or `None` when no tag is pinned).
+/// MiniXS v2.1.3-rc.1+ adds `LARP_CORES`, `LARP_CORES_BG`, and HDR HUD paper-white controls.
+pub fn is_minixs_v2_1_3_or_newer(version: Option<&str>) -> bool {
+    is_minixs_semver_at_least(version, (2, 1, 3))
+}
+
+/// Returns `true` when `version` is MiniXS `v2.2.0` or newer (including `v2.2.0-rc.*`,
+/// local/source builds, or `None` when no tag is pinned).
+/// MiniXS v2.2.0-rc.1+ adds distinct `LARP_DISPLAY_MODE=fullscreen|borderless|windowed` and
+/// `LARP_LDS_MEET_ALL`.
+pub fn is_minixs_v2_2_0_or_newer(version: Option<&str>) -> bool {
+    is_minixs_semver_at_least(version, (2, 2, 0))
 }
 
 /// Returns `true` if `version` is `v2026.12.03.08` or newer (including `v2.*` or local/source
@@ -1478,26 +1551,80 @@ pub fn linux_victory_home(runner: &crate::wine::LinuxRunnerConfig) -> Option<Pat
     crate::wine::resolve_local_appdata(runner).map(|p| p.join("victory"))
 }
 
-/// Returns `%LOCALAPPDATA%\minivi-launcher` (Windows) or `$XDG_DATA_HOME/minixs-launcher` (Linux).
-pub fn launcher_data_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("MINIVI_LAUNCHER_HOME") {
-        if !override_dir.trim().is_empty() {
-            return PathBuf::from(override_dir);
+pub const PORTABLE_MARKER_FILE: &str = "portable.txt";
+pub const PORTABLE_DATA_SUBDIR: &str = "portable-data";
+
+fn launcher_exe_dir() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| std::env::current_exe().ok())
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+fn has_portable_cli_flag() -> bool {
+    std::env::args_os().any(|a| a == "--portable")
+}
+
+/// Resolves the launcher data directory and whether Portable Mode is active.
+///
+/// Precedence:
+/// 1. Explicit `MINIVI_LAUNCHER_HOME` environment variable (always overrides)
+/// 2. Portable Mode: `--portable` CLI flag OR a `portable.txt` file beside the launcher binary
+///    -> `<exe_dir>/portable-data`
+/// 3. Standard OS location: `%LOCALAPPDATA%\minivi-launcher` (Windows) or
+///    `$XDG_DATA_HOME/minixs-launcher` (Linux)
+pub fn resolve_launcher_data_dir_with(
+    env_override: Option<&str>,
+    exe_dir: Option<&Path>,
+    has_portable_flag: bool,
+) -> (PathBuf, bool) {
+    if let Some(override_dir) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return (PathBuf::from(override_dir), false);
+    }
+    if let Some(dir) = exe_dir {
+        if has_portable_flag || dir.join(PORTABLE_MARKER_FILE).is_file() {
+            return (dir.join(PORTABLE_DATA_SUBDIR), true);
         }
     }
     #[cfg(not(windows))]
-    {
+    let default_dir = {
         let xdg = std::env::var("XDG_DATA_HOME").ok();
         let home = std::env::var("HOME").ok();
         linux_launcher_data_dir(xdg.as_deref(), home.as_deref())
-    }
+    };
     #[cfg(windows)]
-    {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("minivi-launcher")
-    }
+    let default_dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("minivi-launcher");
+    (default_dir, false)
+}
+
+/// Returns `true` when Portable Mode is active (`portable.txt` beside the launcher executable or
+/// launched with `--portable`, and not overridden by `MINIVI_LAUNCHER_HOME`).
+pub fn is_portable_mode() -> bool {
+    let env_override = std::env::var("MINIVI_LAUNCHER_HOME").ok();
+    let exe_dir = launcher_exe_dir();
+    resolve_launcher_data_dir_with(
+        env_override.as_deref(),
+        exe_dir.as_deref(),
+        has_portable_cli_flag(),
+    )
+    .1
+}
+
+/// Returns `%LOCALAPPDATA%\minivi-launcher` (Windows), `$XDG_DATA_HOME/minixs-launcher` (Linux),
+/// or `<exe_dir>/portable-data` when Portable Mode (`portable.txt` or `--portable`) is active.
+pub fn launcher_data_dir() -> PathBuf {
+    let env_override = std::env::var("MINIVI_LAUNCHER_HOME").ok();
+    let exe_dir = launcher_exe_dir();
+    resolve_launcher_data_dir_with(
+        env_override.as_deref(),
+        exe_dir.as_deref(),
+        has_portable_cli_flag(),
+    )
+    .0
 }
 
 /// Returns the canonical shared MiniVI cache/saves/SDK/logs directory:
@@ -2164,12 +2291,14 @@ pub fn apply_f10_sync_changes(
             }
             "display_mode" => {
                 let mapped = match v.as_str() {
-                    "borderless" | "fullscreen" => Some(true),
-                    "windowed" => Some(false),
+                    "fullscreen" => Some(("fullscreen", true)),
+                    "borderless" => Some(("borderless", true)),
+                    "windowed" => Some(("windowed", false)),
                     _ => None,
                 };
-                if let Some(fs) = mapped {
-                    if settings.fullscreen != fs {
+                if let Some((mode, fs)) = mapped {
+                    if effective_display_mode(settings) != mode || settings.fullscreen != fs {
+                        settings.display_mode = mode.to_owned();
                         settings.fullscreen = fs;
                         changed_keys.push("display_mode".to_owned());
                     }
@@ -2185,6 +2314,64 @@ pub fn apply_f10_sync_changes(
                     if settings.hdr != hdr {
                         settings.hdr = hdr;
                         changed_keys.push("hdr".to_owned());
+                    }
+                }
+            }
+            "hdr_hud_nits" | "hdr_paper_white" | "hdr_hud_brightness" => {
+                let parsed: Option<Option<u32>> =
+                    if v.is_empty() || v == "default" || v == "auto" {
+                        Some(None)
+                    } else {
+                        v.parse::<u32>()
+                            .ok()
+                            .filter(|&n| (50..=2000).contains(&n))
+                            .map(|n| normalize_hdr_hud_nits(Some(n)))
+                    };
+                if let Some(nits) = parsed {
+                    if normalize_hdr_hud_nits(settings.hdr_hud_nits) != nits {
+                        settings.hdr_hud_nits = nits;
+                        changed_keys.push("hdr_hud_nits".to_owned());
+                    }
+                }
+            }
+            "cores" | "cpu_cores" => {
+                let mapped = match v.as_str() {
+                    "" | "default" | "auto" => Some("auto"),
+                    "ccd0" => Some("ccd0"),
+                    "all" => Some("all"),
+                    _ => None,
+                };
+                if let Some(cores) = mapped {
+                    if normalize_cpu_cores(&settings.cpu_cores) != cores {
+                        settings.cpu_cores = cores.to_owned();
+                        changed_keys.push("cpu_cores".to_owned());
+                    }
+                }
+            }
+            "cores_bg" | "cpu_cores_bg" => {
+                let mapped: Option<Option<bool>> = match v.as_str() {
+                    "" | "default" | "auto" => Some(None),
+                    "1" | "true" | "on" => Some(Some(true)),
+                    "0" | "false" | "off" => Some(Some(false)),
+                    _ => None,
+                };
+                if let Some(bg) = mapped {
+                    if settings.cpu_cores_bg != bg {
+                        settings.cpu_cores_bg = bg;
+                        changed_keys.push("cpu_cores_bg".to_owned());
+                    }
+                }
+            }
+            "lds_meet_all" => {
+                let mapped = match v.as_str() {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(on) = mapped {
+                    if settings.lds_meet_all != on {
+                        settings.lds_meet_all = on;
+                        changed_keys.push("lds_meet_all".to_owned());
                     }
                 }
             }
@@ -3343,6 +3530,10 @@ pub fn build_portwatch_lab_isolated_settings(
     locked.stream_budget_mb = None;
     locked.extra_vars = Vec::new();
     locked.hdr = false;
+    locked.hdr_hud_nits = None;
+    locked.cpu_cores = "auto".to_owned();
+    locked.cpu_cores_bg = None;
+    locked.lds_meet_all = false;
     locked.skip_intro = false;
     locked.dred_mode = "off".to_owned();
     locked.log_level = "info".to_owned();
@@ -3363,6 +3554,7 @@ pub fn build_portwatch_lab_isolated_settings(
 
     // Preserve safe non-benchmark UX preferences.
     locked.fullscreen = current.fullscreen;
+    locked.display_mode = current.display_mode.clone();
     locked.mouse_keyboard = current.mouse_keyboard;
     locked.gamepad_hide_cursor = current.gamepad_hide_cursor;
     locked.gpu_adapter = current.gpu_adapter.clone();
@@ -3470,6 +3662,8 @@ pub fn build_play_args_for_build_version(
     build_version: Option<&str>,
 ) -> Vec<String> {
     let supports_v212 = is_v2_build && is_minixs_v2_1_2_or_newer(build_version);
+    let supports_v213 = is_v2_build && is_minixs_v2_1_3_or_newer(build_version);
+    let supports_v220 = is_v2_build && is_minixs_v2_2_0_or_newer(build_version);
     let mut args = vec![
         "play".to_owned(),
         title_exe.to_string_lossy().into_owned(),
@@ -3644,15 +3838,63 @@ pub fn build_play_args_for_build_version(
         }
     }
 
-    if settings.fullscreen {
-        push_set(&mut args, "FULLSCREEN", "1");
-        if is_v2_build {
-            push_larp(&mut args, "DISPLAY_MODE", "borderless");
+    match effective_display_mode(settings) {
+        "fullscreen" => {
+            push_set(&mut args, "FULLSCREEN", "1");
+            if is_v2_build && !has_extra_var_key(settings, "LARP_DISPLAY_MODE") {
+                push_larp(
+                    &mut args,
+                    "DISPLAY_MODE",
+                    if supports_v220 {
+                        "fullscreen"
+                    } else {
+                        "borderless"
+                    },
+                );
+            }
+        }
+        "borderless" => {
+            push_set(&mut args, "FULLSCREEN", "1");
+            if is_v2_build && !has_extra_var_key(settings, "LARP_DISPLAY_MODE") {
+                push_larp(&mut args, "DISPLAY_MODE", "borderless");
+            }
+        }
+        _ => {
+            if supports_v220
+                && settings.display_mode.eq_ignore_ascii_case("windowed")
+                && !has_extra_var_key(settings, "LARP_DISPLAY_MODE")
+            {
+                push_larp(&mut args, "DISPLAY_MODE", "windowed");
+            }
         }
     }
 
     if is_v2_build && settings.hdr {
         push_larp(&mut args, "HDR", "1");
+        if supports_v213 {
+            if let Some(nits) = normalize_hdr_hud_nits(settings.hdr_hud_nits) {
+                if !has_extra_var_key(settings, "LARP_HDR_HUD_NITS") {
+                    push_larp(&mut args, "HDR_HUD_NITS", &nits.to_string());
+                }
+            }
+        }
+    }
+
+    if supports_v213 {
+        let cores = normalize_cpu_cores(&settings.cpu_cores);
+        if cores != "auto" && !has_extra_var_key(settings, "LARP_CORES") {
+            push_larp(&mut args, "CORES", cores);
+        }
+        if let Some(cores_bg) = settings.cpu_cores_bg {
+            if !has_extra_var_key(settings, "LARP_CORES_BG") {
+                push_larp(&mut args, "CORES_BG", if cores_bg { "1" } else { "0" });
+            }
+        }
+    }
+
+    if supports_v220 && settings.lds_meet_all && !has_extra_var_key(settings, "LARP_LDS_MEET_ALL")
+    {
+        push_larp(&mut args, "LDS_MEET_ALL", "1");
     }
 
     if is_v2_build {
@@ -6243,5 +6485,151 @@ mod tests {
         assert!(disabled_rc8
             .windows(2)
             .any(|w| w == ["--set", "LARP_MOUSE_RAW_THREAD=0"]));
+    }
+
+    #[test]
+    fn v2_1_3_and_v2_2_0_version_gating_display_mode_cores_hdr_hud_and_lds() {
+        assert!(!is_minixs_v2_1_3_or_newer(Some("v2.1.2")));
+        assert!(!is_minixs_v2_1_3_or_newer(Some("v2.1.2-rc.8")));
+        assert!(is_minixs_v2_1_3_or_newer(Some("v2.1.3-rc.1")));
+        assert!(is_minixs_v2_1_3_or_newer(Some("v2.2.0-rc.1")));
+        assert!(!is_minixs_v2_1_3_or_newer(Some("v2026.12.06.01")));
+
+        assert!(!is_minixs_v2_2_0_or_newer(Some("v2.1.2")));
+        assert!(!is_minixs_v2_2_0_or_newer(Some("v2.1.3-rc.1")));
+        assert!(is_minixs_v2_2_0_or_newer(Some("v2.2.0-rc.1")));
+        assert!(is_minixs_v2_2_0_or_newer(Some("v2.2.0")));
+        assert!(is_minixs_v2_2_0_or_newer(Some("local")));
+
+        let mut s = LaunchSettings::default();
+        s.display_mode = "fullscreen".to_owned();
+        s.fullscreen = true;
+        s.hdr = true;
+        s.hdr_hud_nits = Some(250);
+        s.cpu_cores = "ccd0".to_owned();
+        s.cpu_cores_bg = Some(true);
+        s.lds_meet_all = true;
+
+        // On v2.1.2: fullscreen maps to legacy borderless; v2.1.3+ and v2.2.0+ flags are omitted
+        let args_212 = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &s,
+            "VICTORY_",
+            true,
+            Some("v2.1.2"),
+        );
+        assert!(args_212
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_DISPLAY_MODE=borderless"]));
+        assert!(!args_212.iter().any(|a| a.starts_with("LARP_CORES=")));
+        assert!(!args_212.iter().any(|a| a.starts_with("LARP_CORES_BG=")));
+        assert!(!args_212.iter().any(|a| a.starts_with("LARP_HDR_HUD_NITS=")));
+        assert!(!args_212.iter().any(|a| a.starts_with("LARP_LDS_MEET_ALL=")));
+
+        // On v2.1.3-rc.1: CORES, CORES_BG, and HDR_HUD_NITS emit; v2.2.0-only fullscreen/LDS stay gated
+        let args_213 = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &s,
+            "VICTORY_",
+            true,
+            Some("v2.1.3-rc.1"),
+        );
+        assert!(args_213
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_DISPLAY_MODE=borderless"]));
+        assert!(args_213
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_CORES=ccd0"]));
+        assert!(args_213
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_CORES_BG=1"]));
+        assert!(args_213
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_HDR_HUD_NITS=250"]));
+        assert!(!args_213.iter().any(|a| a.starts_with("LARP_LDS_MEET_ALL=")));
+
+        // On v2.2.0-rc.1: explicit fullscreen + LDS_MEET_ALL emit
+        let args_220 = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &s,
+            "VICTORY_",
+            true,
+            Some("v2.2.0-rc.1"),
+        );
+        assert!(args_220
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_DISPLAY_MODE=fullscreen"]));
+        assert!(args_220
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_LDS_MEET_ALL=1"]));
+
+        // Explicit windowed on v2.2.0 emits LARP_DISPLAY_MODE=windowed
+        s.display_mode = "windowed".to_owned();
+        s.fullscreen = false;
+        let args_220_win = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &s,
+            "VICTORY_",
+            true,
+            Some("v2.2.0-rc.1"),
+        );
+        assert!(args_220_win
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_DISPLAY_MODE=windowed"]));
+
+        // f10-sync.json round-trip for display_mode, hdr_paper_white, cores, cores_bg, lds_meet_all
+        let mut synced = LaunchSettings::default();
+        let mut changes = BTreeMap::new();
+        changes.insert("display_mode".to_owned(), "fullscreen".to_owned());
+        changes.insert("hdr_paper_white".to_owned(), "300".to_owned());
+        changes.insert("cores".to_owned(), "all".to_owned());
+        changes.insert("cores_bg".to_owned(), "0".to_owned());
+        changes.insert("lds_meet_all".to_owned(), "1".to_owned());
+        let keys = apply_f10_sync_changes(&mut synced, &changes);
+        assert_eq!(synced.display_mode, "fullscreen");
+        assert!(synced.fullscreen);
+        assert_eq!(synced.hdr_hud_nits, Some(300));
+        assert_eq!(synced.cpu_cores, "all");
+        assert_eq!(synced.cpu_cores_bg, Some(false));
+        assert!(synced.lds_meet_all);
+        assert!(keys.contains(&"display_mode".to_owned()));
+        assert!(keys.contains(&"hdr_hud_nits".to_owned()));
+        assert!(keys.contains(&"cpu_cores".to_owned()));
+        assert!(keys.contains(&"cpu_cores_bg".to_owned()));
+        assert!(keys.contains(&"lds_meet_all".to_owned()));
+    }
+
+    #[test]
+    fn portable_mode_uses_portable_txt_or_cli_flag_and_respects_env_override() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Standard mode: no portable.txt and no --portable flag
+        let (std_path, std_portable) =
+            resolve_launcher_data_dir_with(None, Some(dir.path()), false);
+        assert!(!std_portable);
+        assert_ne!(std_path, dir.path().join(PORTABLE_DATA_SUBDIR));
+
+        // --portable flag activates Portable Mode without portable.txt
+        let (flag_path, flag_portable) =
+            resolve_launcher_data_dir_with(None, Some(dir.path()), true);
+        assert!(flag_portable);
+        assert_eq!(flag_path, dir.path().join(PORTABLE_DATA_SUBDIR));
+
+        // portable.txt marker file beside launcher exe activates Portable Mode
+        std::fs::write(dir.path().join(PORTABLE_MARKER_FILE), "").unwrap();
+        let (marker_path, marker_portable) =
+            resolve_launcher_data_dir_with(None, Some(dir.path()), false);
+        assert!(marker_portable);
+        assert_eq!(marker_path, dir.path().join(PORTABLE_DATA_SUBDIR));
+
+        // MINIVI_LAUNCHER_HOME env override takes precedence over portable.txt and --portable
+        let custom_override = dir.path().join("custom-home");
+        let (env_path, env_portable) = resolve_launcher_data_dir_with(
+            Some(&custom_override.to_string_lossy()),
+            Some(dir.path()),
+            true,
+        );
+        assert!(!env_portable);
+        assert_eq!(env_path, custom_override);
     }
 }

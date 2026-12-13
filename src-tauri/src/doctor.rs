@@ -295,6 +295,7 @@ fn rule_priority(code: &str) -> u16 {
         "MXS-101" => 10,
         "MXS-103" => 15,
         "MXS-104" => 18,
+        "MXS-105" => 19,
         "MXS-102" => 20,
         "MXS-201" => 30,
         "MXS-202" => 40,
@@ -453,6 +454,14 @@ pub fn diagnose_log_content(
             Some("Process exited with Windows code -1073741515 (0xC0000135 STATUS_DLL_NOT_FOUND)."),
         );
     }
+    if exit_code == Some(126) {
+        add_match(
+            &mut matches,
+            "MXS-105",
+            "error",
+            Some("Process exited with code 126 (Permission denied / binary not executable)."),
+        );
+    }
 
     let mut saw_opening_session_log_in: Option<String> = None;
     let mut saw_os_error_183: Option<String> = None;
@@ -545,6 +554,17 @@ pub fn diagnose_log_content(
             || lower.contains("fault");
         if has_driver_dll && (has_crash_marker || abnormal_exit) {
             add_match(&mut matches, "MXS-203", "error", Some(line));
+        }
+
+        // MXS-105: Linux/Unix Permission Denied / Execute Bit Missing / noexec mount (Exit 126)
+        if lower.contains("permission denied")
+            || lower.contains("cannot execute binary file")
+            || lower.contains("exit code 126")
+            || lower.contains("exited with code 126")
+            || lower.contains("mounted noexec")
+            || lower.contains("(noexec)")
+        {
+            add_match(&mut matches, "MXS-105", "error", Some(line));
         }
 
         // MXS-104: Antivirus / Windows Permissions / Missing System DLL
@@ -857,6 +877,21 @@ fn build_report_for_code(
                 "Add a folder exclusion in Windows Security (Virus & threat protection -> Exclusions) for your MiniXS builds folder and game folder.".to_owned(),
                 "If you hit Access is denied (os error 5), make sure your game folder is not inside a restricted system directory and check Controlled Folder Access.".to_owned(),
                 "Open Setup & Health to install/repair D3D12 Agility SDK and verify Visual C++ 2015–2022 Redistributable (x64) is installed.".to_owned(),
+            ],
+            vec!["open_setup".to_owned(), "send_report".to_owned()],
+        ),
+        "MXS-105" => (
+            "Permission Denied / Execute Bit Missing (Exit 126)",
+            "Linux/Proton could not execute MiniXS.exe or the configured runner binary (exit code 126 / Permission denied). This usually happens when the file lacks execute (+x) permissions or is stored on a drive mounted with noexec."
+                .to_owned(),
+            vec![
+                "MiniXS.exe (or the configured Wine / umu-run / Proton binary) is missing execute (+x / 0755) permissions.".to_owned(),
+                "The MiniXS builds folder or game directory is stored on a drive mounted with noexec (common on NTFS, exFAT, FAT32, or some external mounts).".to_owned(),
+            ],
+            vec![
+                "Grant execute permissions on the binary (`chmod +x <path/to/MiniXS.exe>`) — MiniXS Launcher v0.2.19+ sets 0755 automatically on download and launch.".to_owned(),
+                "If your builds folder is on an NTFS/exFAT/FAT32 or noexec partition, move the launcher data/builds folder onto a native Linux filesystem (such as ext4 or btrfs inside $HOME).".to_owned(),
+                "Check Settings -> Linux Runner to confirm your chosen Wine, umu-run, or Proton executable also has +x permission.".to_owned(),
             ],
             vec!["open_setup".to_owned(), "send_report".to_owned()],
         ),
@@ -1748,5 +1783,37 @@ Caused by:
             .fix_steps
             .iter()
             .any(|s| s.contains("free disk space")));
+    }
+
+    #[test]
+    fn diagnoses_mxs_105_linux_exit_126_and_permission_denied() {
+        // 1. Bare exit code 126 (e.g. umu-run / Proton failing to exec MiniXS.exe)
+        let r1 = diagnose_log_content(
+            "[launcher] Launching MiniXS.exe...\n",
+            "minixs-play-exit126.log",
+            Some(126),
+            Some("v2.1.3-rc.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r1.primary_code, "MXS-105");
+        assert_eq!(r1.severity, "error");
+        assert!(r1.fix_steps.iter().any(|s| s.contains("chmod +x")));
+        assert!(r1.fix_steps.iter().any(|s| s.contains("noexec")));
+
+        // 2. Explicit Permission denied line in log
+        let r2 = diagnose_log_content(
+            "umu-run: /home/alice/.local/share/minixs-launcher/builds/gh-v2.1.3/MiniXS.exe: Permission denied\n",
+            "minixs-play-perm.log",
+            Some(126),
+            Some("v2.1.3-rc.1"),
+            &sample_host(50.0),
+            &sample_sanitize(),
+        );
+        assert_eq!(r2.primary_code, "MXS-105");
+        assert!(r2
+            .evidence_lines
+            .iter()
+            .any(|l| l.to_ascii_lowercase().contains("permission denied")));
     }
 }

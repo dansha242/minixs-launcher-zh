@@ -1495,6 +1495,7 @@ where
     if final_path.exists() {
         let _ = std::fs::remove_file(&final_path);
     }
+    ensure_executable_permissions(&part_path)?;
     std::fs::rename(&part_path, &final_path)
         .with_context(|| format!("finalizing {}", final_path.display()))?;
 
@@ -1522,6 +1523,22 @@ where
         sha256: actual_sha,
         installed_at: chrono::Utc::now().to_rfc3339(),
     })
+}
+
+/// Ensures executable permissions (`0o755`) on Unix/Linux binaries so Wine / umu-run / Proton
+/// and native launchers never fail with exit code 126 (`Permission denied`).
+pub fn ensure_executable_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("setting executable permissions on {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 /// Inspects `apps/*/Cargo.toml` in a MiniVI source tree to detect the CLI package & binary target,
@@ -2947,6 +2964,7 @@ pub async fn sync_and_build_from_source(
         let dest_exe = dest_dir.join(built_file_name);
         std::fs::copy(&built_exe, &dest_exe)
             .with_context(|| format!("copying built executable to {}", dest_exe.display()))?;
+        ensure_executable_permissions(&dest_exe)?;
 
         let sha256 = file_sha256(&dest_exe)?;
         emit_progress(
@@ -4517,5 +4535,24 @@ mod tests {
         assert_eq!(legacy_banner.color, None);
         assert_eq!(legacy_banner.cta_url, None);
         assert_eq!(legacy_banner.secondary_tab, None);
+    }
+
+    #[test]
+    fn ensure_executable_permissions_sets_0755_on_unix() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("MiniXS.exe");
+        std::fs::write(&exe, b"MZ-test").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o644)).unwrap();
+            ensure_executable_permissions(&exe).unwrap();
+            let mode = std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755, "expected 0755 execute mode on Linux/Unix");
+        }
+        #[cfg(not(unix))]
+        {
+            ensure_executable_permissions(&exe).unwrap();
+        }
     }
 }
