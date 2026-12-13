@@ -1406,6 +1406,25 @@ async fn remove_build(
     })
 }
 
+fn selected_gpu_is_amd(hw: &HardwareInfo, adapter_filter: Option<&str>) -> bool {
+    if let Some(raw) = adapter_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(idx) = raw.parse::<usize>() {
+            if let Some(gpu) = hw.all_gpus.get(idx) {
+                return gpu.vendor == crate::hardware::GpuVendor::Amd;
+            }
+        }
+        let needle = raw.to_ascii_lowercase();
+        if let Some(gpu) = hw
+            .all_gpus
+            .iter()
+            .find(|g| g.name.to_ascii_lowercase().contains(&needle))
+        {
+            return gpu.vendor == crate::hardware::GpuVendor::Amd;
+        }
+    }
+    hw.gpu.vendor == crate::hardware::GpuVendor::Amd
+}
+
 #[tauri::command]
 async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let mut cfg = state.config.lock().await.clone();
@@ -1503,6 +1522,10 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     }
     let prefix = effective_env_prefix(&effective_settings, &runtime_home);
 
+    crate::wine::set_active_gpu_is_amd(selected_gpu_is_amd(
+        &state.hardware,
+        effective_settings.gpu_adapter.as_deref(),
+    ));
     let is_v2_build = build_requires_agility_sdk_620(Some(&build.version), Some(&build_exe));
     let mut play_args = build_play_args_for_build_version(
         &title_exe,
@@ -3918,6 +3941,10 @@ pub fn run() {
 
     let hardware = detect_hardware();
     let mut cfg = load_config_from(&config_file_path());
+    crate::wine::set_active_gpu_is_amd(selected_gpu_is_amd(
+        &hardware,
+        cfg.launch_settings.gpu_adapter.as_deref(),
+    ));
     let mut dirty = false;
     cleanup_stale_update_dirs(&crate::config::launcher_data_dir().join("updates"));
     if reconcile_installed_builds(&mut cfg, &managed_builds_dir()) {

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,15 @@ pub struct ResolvedRunner {
 }
 
 static ACTIVE_RUNNER: OnceLock<RwLock<LinuxRunnerConfig>> = OnceLock::new();
+static ACTIVE_GPU_IS_AMD: AtomicBool = AtomicBool::new(false);
+
+pub fn set_active_gpu_is_amd(is_amd: bool) {
+    ACTIVE_GPU_IS_AMD.store(is_amd, Ordering::Relaxed);
+}
+
+pub fn active_gpu_is_amd() -> bool {
+    ACTIVE_GPU_IS_AMD.load(Ordering::Relaxed)
+}
 
 fn active_runner_lock() -> &'static RwLock<LinuxRunnerConfig> {
     ACTIVE_RUNNER.get_or_init(|| RwLock::new(LinuxRunnerConfig::default()))
@@ -509,6 +519,121 @@ pub fn is_path_env_key(key: &str) -> bool {
     has_prefix && has_suffix
 }
 
+fn find_set_arg_value<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
+    let mut last: Option<&'a str> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--set" {
+            if let Some(kv) = iter.next() {
+                if let Some((k, v)) = kv.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case(key) {
+                        last = Some(v.trim());
+                    }
+                }
+            }
+        }
+    }
+    last
+}
+
+fn find_env_value<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .rev()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.trim())
+}
+
+/// Removes a comma-separated token (ASCII case-insensitive) from a `VKD3D_CONFIG` value.
+pub fn strip_vkd3d_config_token(raw: &str, token: &str) -> String {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && !part.eq_ignore_ascii_case(token))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn contains_vkd3d_config_token(raw: &str, token: &str) -> bool {
+    raw.split(',')
+        .map(str::trim)
+        .any(|part| part.eq_ignore_ascii_case(token))
+}
+
+/// Applies Linux GPU / vkd3d-proton environment defaults and safety guards without clobbering
+/// explicit user overrides in `user_runner_env` (`cfg.env`) or host env:
+///
+/// 1. When `is_amd_gpu` is true and `AMD_VULKAN_ICD` is not already set in `user_runner_env`,
+///    `runner_env`, `launch_env`, `--set` args, or `host_amd_vulkan_icd`, defaults
+///    `AMD_VULKAN_ICD=RADV` so Linux AMD setups use Mesa RADV over AMDVLK/AMDGPU-PRO.
+/// 2. When `LARP_PIPELINE_BLOBS=0` is effective across host / runner / launch env / `--set` args,
+///    strips `pipeline_library_app_cache` from non-user-explicit `VKD3D_CONFIG` values (launcher
+///    defaults or inherited host env) while leaving explicit `user_runner_env` (`cfg.env`)
+///    overrides intact.
+pub fn apply_linux_vulkan_env_guards(
+    runner_env: &mut Vec<(String, String)>,
+    user_runner_env: &[(String, String)],
+    launch_env: &[(String, String)],
+    args: &[String],
+    is_amd_gpu: bool,
+    host_amd_vulkan_icd: Option<&str>,
+    host_vkd3d_config: Option<&str>,
+    host_pipeline_blobs: Option<&str>,
+) {
+    // 1. Default `AMD_VULKAN_ICD=RADV` on AMD Linux GPUs unless explicitly configured anywhere.
+    if is_amd_gpu {
+        let has_explicit_icd = host_amd_vulkan_icd.is_some_and(|v| !v.trim().is_empty())
+            || find_env_value(user_runner_env, "AMD_VULKAN_ICD").is_some_and(|v| !v.is_empty())
+            || find_env_value(runner_env, "AMD_VULKAN_ICD").is_some_and(|v| !v.is_empty())
+            || find_env_value(launch_env, "AMD_VULKAN_ICD").is_some_and(|v| !v.is_empty())
+            || find_set_arg_value(args, "AMD_VULKAN_ICD").is_some_and(|v| !v.is_empty());
+        if !has_explicit_icd {
+            runner_env.push(("AMD_VULKAN_ICD".to_owned(), "RADV".to_owned()));
+        }
+    }
+
+    // 2. When `LARP_PIPELINE_BLOBS=0`, strip `pipeline_library_app_cache` from `VKD3D_CONFIG`
+    //    unless the user explicitly set `VKD3D_CONFIG` in `cfg.env` (`user_runner_env`).
+    let mut effective_blobs: Option<&str> = host_pipeline_blobs.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(v) = find_env_value(user_runner_env, "LARP_PIPELINE_BLOBS").filter(|s| !s.is_empty()) {
+        effective_blobs = Some(v);
+    }
+    if let Some(v) = find_env_value(launch_env, "LARP_PIPELINE_BLOBS").filter(|s| !s.is_empty()) {
+        effective_blobs = Some(v);
+    }
+    if let Some(v) = find_set_arg_value(args, "LARP_PIPELINE_BLOBS").filter(|s| !s.is_empty()) {
+        effective_blobs = Some(v);
+    }
+
+    let pipeline_blobs_disabled = effective_blobs == Some("0");
+    let user_explicit_vkd3d = user_runner_env
+        .iter()
+        .any(|(k, _)| k.trim().eq_ignore_ascii_case("VKD3D_CONFIG"));
+
+    if pipeline_blobs_disabled && !user_explicit_vkd3d {
+        let mut had_runner_vkd3d = false;
+        let host_has_token = host_vkd3d_config
+            .is_some_and(|v| contains_vkd3d_config_token(v, "pipeline_library_app_cache"));
+
+        runner_env.retain_mut(|(k, v)| {
+            if !k.trim().eq_ignore_ascii_case("VKD3D_CONFIG") {
+                return true;
+            }
+            had_runner_vkd3d = true;
+            let stripped = strip_vkd3d_config_token(v, "pipeline_library_app_cache");
+            *v = stripped;
+            // Keep an explicit empty override if host env had the token so child does not inherit it.
+            !v.is_empty() || host_has_token
+        });
+
+        if !had_runner_vkd3d && host_has_token {
+            if let Some(host_val) = host_vkd3d_config {
+                let stripped = strip_vkd3d_config_token(host_val, "pipeline_library_app_cache");
+                runner_env.push(("VKD3D_CONFIG".to_owned(), stripped));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,5 +860,96 @@ mod tests {
             ..auto
         };
         assert_eq!(prefer_proton(own_prefix.clone(), home.path(), &|_| None), own_prefix);
+    }
+
+    #[test]
+    fn amd_linux_defaults_radv_without_clobbering_explicit_overrides() {
+        // 1. AMD GPU with no override -> defaults AMD_VULKAN_ICD=RADV
+        let mut env = Vec::new();
+        apply_linux_vulkan_env_guards(&mut env, &[], &[], &[], true, None, None, None);
+        assert_eq!(
+            env,
+            vec![("AMD_VULKAN_ICD".to_owned(), "RADV".to_owned())]
+        );
+
+        // 2. Non-AMD GPU -> does not set AMD_VULKAN_ICD
+        let mut nv_env = Vec::new();
+        apply_linux_vulkan_env_guards(&mut nv_env, &[], &[], &[], false, None, None, None);
+        assert!(nv_env.is_empty());
+
+        // 3. Explicit user cfg.env override preserved
+        let user_env = vec![("AMD_VULKAN_ICD".to_owned(), "AMDVLK".to_owned())];
+        let mut env_user = user_env.clone();
+        apply_linux_vulkan_env_guards(&mut env_user, &user_env, &[], &[], true, None, None, None);
+        assert_eq!(env_user, user_env);
+
+        // 4. Explicit host env override preserved (launcher does not add RADV)
+        let mut env_host = Vec::new();
+        apply_linux_vulkan_env_guards(
+            &mut env_host,
+            &[],
+            &[],
+            &[],
+            true,
+            Some("AMDVLK"),
+            None,
+            None,
+        );
+        assert!(env_host.is_empty());
+    }
+
+    #[test]
+    fn pipeline_blobs_zero_strips_vkd3d_pipeline_library_app_cache_unless_user_explicit() {
+        // 1. Launcher/default VKD3D_CONFIG with LARP_PIPELINE_BLOBS=0 in launch_env
+        let mut env = vec![(
+            "VKD3D_CONFIG".to_owned(),
+            "force_static_cbv,pipeline_library_app_cache,dxr".to_owned(),
+        )];
+        let launch_env = vec![("LARP_PIPELINE_BLOBS".to_owned(), "0".to_owned())];
+        apply_linux_vulkan_env_guards(&mut env, &[], &launch_env, &[], false, None, None, None);
+        assert_eq!(
+            env,
+            vec![("VKD3D_CONFIG".to_owned(), "force_static_cbv,dxr".to_owned())]
+        );
+
+        // 2. `--set LARP_PIPELINE_BLOBS=0` in args strips inherited host VKD3D_CONFIG token
+        let mut env_from_host = Vec::new();
+        let args = vec![
+            "play".to_owned(),
+            "--set".to_owned(),
+            "LARP_PIPELINE_BLOBS=0".to_owned(),
+        ];
+        apply_linux_vulkan_env_guards(
+            &mut env_from_host,
+            &[],
+            &[],
+            &args,
+            false,
+            None,
+            Some("pipeline_library_app_cache,no_upload_hvv"),
+            None,
+        );
+        assert_eq!(
+            env_from_host,
+            vec![("VKD3D_CONFIG".to_owned(), "no_upload_hvv".to_owned())]
+        );
+
+        // 3. Explicit user cfg.env VKD3D_CONFIG is NEVER clobbered
+        let user_env = vec![(
+            "VKD3D_CONFIG".to_owned(),
+            "pipeline_library_app_cache".to_owned(),
+        )];
+        let mut env_explicit = user_env.clone();
+        apply_linux_vulkan_env_guards(
+            &mut env_explicit,
+            &user_env,
+            &launch_env,
+            &args,
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(env_explicit, user_env);
     }
 }

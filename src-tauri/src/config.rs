@@ -17,8 +17,9 @@ pub struct EnvOverride {
 pub struct LaunchSettings {
     /// `"series-s"` or `"series-x"`
     pub console_profile: String,
-    /// Series X output preset: `"native"` (leaves `LARP_RESOLUTION` unset on v2.0+ so 21:9/32:9
-    /// ultrawide monitors keep native aspect ratio), `"1440"`, `"1080to1440"`, or `"4k"`
+    /// Series X output preset: `"native"` (passes `--res native` on v2.0+ so MiniXS queries the
+    /// primary display via `EnumDisplaySettingsW` and keeps native 21:9/32:9 ultrawide aspect ratio),
+    /// `"1440"`, `"1080to1440"`, or `"4k"`
     pub resolution: String,
     /// Series S scene height: `"native"`, `"1080"`, `"900"`, `"720"`, `"626"`, or `"540"`
     pub series_s_res: String,
@@ -117,6 +118,10 @@ pub struct LaunchSettings {
     /// (`LARP_KEYBOARD_DRIVING=1` on MiniXS v2.0+).
     #[serde(default)]
     pub keyboard_driving: bool,
+    /// Use dedicated raw-input mouse thread on MiniXS v2.1.2-rc.8+ (default `true`; when `false`,
+    /// emits `--set LARP_MOUSE_RAW_THREAD=0` to fall back to the game window message pump).
+    #[serde(default = "default_true")]
+    pub mouse_raw_thread: bool,
     /// Keyboard layout mode on MiniXS v2.1.2-rc.7+: `"auto"` (physical scancodes — works
     /// automatically on QWERTY/AZERTY/QWERTZ), `"qwerty"`, `"azerty"`, or `"qwertz"`
     /// (`LARP_KEYBOARD_LAYOUT`, omitted when `"auto"`).
@@ -270,6 +275,7 @@ impl Default for LaunchSettings {
             skip_intro: false,
             mouse_keyboard: false,
             keyboard_driving: false,
+            mouse_raw_thread: true,
             keyboard_layout: "auto".to_owned(),
             scroll_scope_zoom: None,
             fov_third_on_foot: None,
@@ -2354,6 +2360,19 @@ pub fn apply_f10_sync_changes(
                     }
                 }
             }
+            "mouse_raw_thread" => {
+                let mapped = match v.as_str() {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(on) = mapped {
+                    if settings.mouse_raw_thread != on {
+                        settings.mouse_raw_thread = on;
+                        changed_keys.push("mouse_raw_thread".to_owned());
+                    }
+                }
+            }
             "fov_third_on_foot" => {
                 if let Some(fov) = parse_f10_fov_value(&v) {
                     if normalize_fov_override(settings.fov_third_on_foot) != fov {
@@ -3460,22 +3479,22 @@ pub fn build_play_args_for_build_version(
         args.push("--series-s".to_owned());
         if is_v2_build {
             let s_res = settings.series_s_res.trim();
-            if !s_res.is_empty() && !s_res.eq_ignore_ascii_case("native") {
-                args.push("--res".to_owned());
+            args.push("--res".to_owned());
+            if s_res.is_empty() || s_res.eq_ignore_ascii_case("native") {
+                args.push("native".to_owned());
+            } else {
                 args.push(series_s_res_to_v2_preset(s_res).to_owned());
             }
         }
     } else {
         let res = settings.resolution.trim();
+        args.push("--res".to_owned());
         if res.is_empty() || res.eq_ignore_ascii_case("native") {
-            // On MiniXS v2.0+, omit `--res` so `LARP_RESOLUTION` stays unset and 21:9/32:9
-            // ultrawide displays render at full native desktop resolution without 16:9 clamping.
-            if !is_v2_build {
-                args.push("--res".to_owned());
-                args.push("1440".to_owned());
-            }
+            // On MiniXS v2.0+, pass `--res native` explicitly so `play.rs` queries the primary
+            // display via `EnumDisplaySettingsW` (`title_output_for`) and sets `LARP_RESOLUTION`
+            // to the monitor's native size (e.g. 3440x1440) instead of defaulting Series X to 4K.
+            args.push(if is_v2_build { "native" } else { "1440" }.to_owned());
         } else {
-            args.push("--res".to_owned());
             args.push(res.to_owned());
         }
     }
@@ -3730,6 +3749,9 @@ pub fn build_play_args_for_build_version(
     }
 
     if supports_v212 {
+        if !settings.mouse_raw_thread && !has_extra_var_key(settings, "LARP_MOUSE_RAW_THREAD") {
+            push_larp(&mut args, "MOUSE_RAW_THREAD", "0");
+        }
         let kb_layout = normalize_keyboard_layout(&settings.keyboard_layout);
         if kb_layout != "auto" && !has_extra_var_key(settings, "LARP_KEYBOARD_LAYOUT") {
             push_larp(&mut args, "KEYBOARD_LAYOUT", kb_layout);
@@ -4214,19 +4236,32 @@ mod tests {
     }
 
     #[test]
-    fn native_resolution_omits_res_flag_on_v2_for_ultrawide_monitors() {
+    fn native_resolution_passes_res_native_on_v2_for_ultrawide_monitors() {
         let mut s = LaunchSettings::default();
         s.console_profile = "series-x".to_owned();
         s.resolution = "native".to_owned();
 
-        // v2.0+ omits `--res` so `LARP_RESOLUTION` stays unset (no 16:9 clamping on 21:9/32:9)
+        // v2.0+ passes `--res native` so `play.rs` resolves the physical display via
+        // `EnumDisplaySettingsW` instead of defaulting Series X to 3840x2160 (4K).
         let v2_args = build_play_args_for_build(
             Path::new(r"D:\Title\sample_title.exe"),
             &s,
             "VICTORY_",
             true,
         );
-        assert!(!v2_args.iter().any(|a| a == "--res"));
+        assert!(v2_args.windows(2).any(|w| w == ["--res", "native"]));
+        assert!(!v2_args.iter().any(|a| a.starts_with("LARP_RESOLUTION=")));
+
+        // Empty resolution on Series X v2.0+ also resolves to `--res native`
+        let mut s_empty = s.clone();
+        s_empty.resolution = String::new();
+        let v2_empty = build_play_args_for_build(
+            Path::new(r"D:\Title\sample_title.exe"),
+            &s_empty,
+            "VICTORY_",
+            true,
+        );
+        assert!(v2_empty.windows(2).any(|w| w == ["--res", "native"]));
 
         // v1 falls back safely to `--res 1440`
         let v1_args = build_play_args_for_build(
@@ -4237,7 +4272,7 @@ mod tests {
         );
         assert!(v1_args.windows(2).any(|w| w == ["--res", "1440"]));
 
-        // Series S with `native` also omits `--res` on v2.0+ while keeping `--series-s`
+        // Series S with `native` also passes `--res native` on v2.0+ while keeping `--series-s`
         let mut ss = s.clone();
         ss.console_profile = "series-s".to_owned();
         ss.series_s_res = "native".to_owned();
@@ -4248,7 +4283,8 @@ mod tests {
             true,
         );
         assert!(v2_ss.contains(&"--series-s".to_owned()));
-        assert!(!v2_ss.iter().any(|a| a == "--res"));
+        assert!(v2_ss.windows(2).any(|w| w == ["--res", "native"]));
+        assert!(!v2_ss.iter().any(|a| a.starts_with("LARP_RESOLUTION=")));
     }
 
     #[test]
@@ -6185,5 +6221,27 @@ mod tests {
         assert_eq!(cfg.launch_settings.keyboard_layout, "auto");
         assert_eq!(cfg.launch_settings.scroll_scope_zoom, Some(true));
         assert_eq!(cfg.launch_settings.fov_third_on_foot, None);
+
+        // v2.1.2-rc.8 mouse_raw_thread: default true omits LARP_MOUSE_RAW_THREAD; false emits 0
+        assert!(cfg.launch_settings.mouse_raw_thread);
+        let default_rc8 = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &cfg.launch_settings,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.8"),
+        );
+        assert!(!default_rc8.iter().any(|a| a.starts_with("LARP_MOUSE_RAW_THREAD=")));
+        cfg.launch_settings.mouse_raw_thread = false;
+        let disabled_rc8 = build_play_args_for_build_version(
+            Path::new(r"C:\Game"),
+            &cfg.launch_settings,
+            "VICTORY_",
+            true,
+            Some("v2.1.2-rc.8"),
+        );
+        assert!(disabled_rc8
+            .windows(2)
+            .any(|w| w == ["--set", "LARP_MOUSE_RAW_THREAD=0"]));
     }
 }

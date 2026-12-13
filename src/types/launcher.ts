@@ -79,6 +79,7 @@ export interface LaunchSettings {
   skip_intro: boolean;
   mouse_keyboard: boolean;
   keyboard_driving?: boolean;
+  mouse_raw_thread?: boolean;
   keyboard_layout?: "auto" | "qwerty" | "azerty" | "qwertz" | string;
   scroll_scope_zoom?: boolean | null;
   fov_third_on_foot?: number | null;

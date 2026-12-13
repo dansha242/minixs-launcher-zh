@@ -538,13 +538,16 @@ export function SettingsView({
     }
     if (settings.console_profile === "series-s") {
       parts.push("--series-s");
-      if (isV2Build && settings.series_s_res !== "native") {
-        parts.push("--res", seriesSResToV2Preset(settings.series_s_res));
+      if (isV2Build) {
+        parts.push(
+          "--res",
+          !settings.series_s_res || settings.series_s_res === "native"
+            ? "native"
+            : seriesSResToV2Preset(settings.series_s_res)
+        );
       }
-    } else if (settings.resolution === "native") {
-      if (!isV2Build) {
-        parts.push("--res", "1440");
-      }
+    } else if (!settings.resolution || settings.resolution === "native") {
+      parts.push("--res", isV2Build ? "native" : "1440");
     } else {
       parts.push("--res", settings.resolution);
     }
@@ -643,6 +646,9 @@ export function SettingsView({
       parts.push("--set LARP_WEATHER_FIX=1");
     }
     if (supportsV212) {
+      if (settings.mouse_raw_thread === false && !hasActiveExtraVar("LARP_MOUSE_RAW_THREAD")) {
+        parts.push("--set LARP_MOUSE_RAW_THREAD=0");
+      }
       const kbLayout = (settings.keyboard_layout ?? "auto").trim().toLowerCase();
       if (
         (kbLayout === "qwerty" || kbLayout === "azerty" || kbLayout === "qwertz") &&
@@ -1160,7 +1166,7 @@ export function SettingsView({
                 <span className="flat-row-title">Output Resolution</span>
                 <span className="flat-row-sub">
                   {isV2Build
-                    ? "Native / Desktop omits --res (leaves LARP_RESOLUTION unset) so 21:9 and 32:9 ultrawide monitors keep native aspect ratio without 16:9 stretching."
+                    ? "Native / Desktop passes --res native so MiniXS detects your primary monitor resolution automatically (e.g. 3440x1440 / 5120x1440) without clamping to 16:9 or 4K."
                     : "Native 1440p, 1080p upscaled to 1440p, or stock 4K."}
                 </span>
               </div>
@@ -1187,7 +1193,7 @@ export function SettingsView({
                 </span>
                 <span className="flat-row-sub">
                   {isV2Build
-                    ? "Choose Native / Desktop for ultrawide (omits --res), or 1080p / 900p / 720p."
+                    ? "Choose Native / Desktop for ultrawide (passes --res native), or 1080p / 900p / 720p."
                     : "Paired with DLSS mode when DLSS is enabled."}
                 </span>
               </div>
@@ -2899,6 +2905,33 @@ export function SettingsView({
                   <option value="max">Max (32+ GB RAM)</option>
                 </select>
               </div>
+
+              {isV2Build && (
+                <div className="flat-row">
+                  <div className="flat-row-main">
+                    <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                      <span>Use dedicated raw-input mouse thread</span>
+                      <span className="muted-pill">v2.1.2-rc.8+</span>
+                    </span>
+                    <span className="flat-row-sub">
+                      On by default. Uncheck only for troubleshooting mouse input issues to fall
+                      back to the window message pump (<span className="mono">LARP_MOUSE_RAW_THREAD=0</span>).
+                    </span>
+                  </div>
+                  <label
+                    className="switch"
+                    title={!supportsV212 ? "Requires MiniXS v2.1.2-rc.8+" : undefined}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={!supportsV212}
+                      checked={settings.mouse_raw_thread !== false}
+                      onChange={(e) => patch({ mouse_raw_thread: e.target.checked })}
+                    />
+                    <span className="switch-track"><span className="switch-thumb" /></span>
+                  </label>
+                </div>
+              )}
             </div>
 
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>

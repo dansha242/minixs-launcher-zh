@@ -1665,14 +1665,25 @@ pub fn build_command(exe_path: &Path, args: &[String], working_dir: Option<&Path
     #[cfg(not(windows))]
     let mut cmd = if is_exe {
         let _ = is_batch;
-        match crate::wine::resolve_runner(
-            &crate::wine::active_runner(),
-            &crate::wine::which_on_path,
-        ) {
+        let runner_cfg = crate::wine::active_runner();
+        match crate::wine::resolve_runner(&runner_cfg, &crate::wine::which_on_path) {
             Ok(resolved) => {
-                let wrapped = wrap_for_wine(&resolved, exe_path, args, &|s| {
+                let mut wrapped = wrap_for_wine(&resolved, exe_path, args, &|s| {
                     s.starts_with('/') && Path::new(s).exists()
                 });
+                let host_icd = std::env::var("AMD_VULKAN_ICD").ok();
+                let host_vkd3d = std::env::var("VKD3D_CONFIG").ok();
+                let host_blobs = std::env::var("LARP_PIPELINE_BLOBS").ok();
+                crate::wine::apply_linux_vulkan_env_guards(
+                    &mut wrapped.env,
+                    &runner_cfg.env,
+                    &[],
+                    args,
+                    crate::wine::active_gpu_is_amd(),
+                    host_icd.as_deref(),
+                    host_vkd3d.as_deref(),
+                    host_blobs.as_deref(),
+                );
                 let mut c = Command::new(&wrapped.program);
                 c.args(&wrapped.args);
                 for (k, v) in &wrapped.env {
@@ -1963,6 +1974,24 @@ fn spawn_managed_process_inner(
         .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
     {
         convert_path_env(&mut launch_env);
+        let runner_cfg = crate::wine::active_runner();
+        let host_icd = std::env::var("AMD_VULKAN_ICD").ok();
+        let host_vkd3d = std::env::var("VKD3D_CONFIG").ok();
+        let host_blobs = std::env::var("LARP_PIPELINE_BLOBS").ok();
+        let mut linux_guard_env = Vec::new();
+        crate::wine::apply_linux_vulkan_env_guards(
+            &mut linux_guard_env,
+            &runner_cfg.env,
+            &launch_env,
+            &args,
+            crate::wine::active_gpu_is_amd(),
+            host_icd.as_deref(),
+            host_vkd3d.as_deref(),
+            host_blobs.as_deref(),
+        );
+        for (k, v) in &linux_guard_env {
+            cmd.env(k, v);
+        }
     }
     for (k, v) in &launch_env {
         cmd.env(k, v);

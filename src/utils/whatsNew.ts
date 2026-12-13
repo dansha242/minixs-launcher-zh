@@ -187,9 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Interactive Controls & Keybinds editor (controls.ini) in Settings: Auto physical-scancode mode + QWERTY / AZERTY / QWERTZ layout presets, click-to-rebind keyboard and mouse buttons, Scroll-Wheel Scope Zoom, and MiniXS v2.1.2-rc.7 FOV sliders (3rd/1st person on-foot & vehicle, synced with F10).",
-  "Contextual GPU Playability bar on Play: automatically checks live community results for your active GPU with direct filtered links to playability.minixs.dev (and degrades cleanly when offline or on zero-run GPUs).",
-  "KittyCat Rev 2 UX polish: high-visibility shader compilation wait notice (5–30 min on first launch/cache clear), prominent Doctor crash summary cards on Play & Lab Runs, persisted X-dismissable banners, clearer Saves/Cache labels, post-SDK install restart confirmation, Core Graphics grouping, collapsible Telemetry, and standardized Copied! feedback.",
-  "Native Linux get-mfg installer (SHA-256 verified MFGUnlocker v1.7.2 without Proton PowerShell) and clean vkd3d-proton skip for get-d3d12.",
-  "Completed MiniXS branding polish across the XS sidebar/updater monogram, MiniXS_Bot instructions, and minixs-report-*.zip bundles (with thanks to Kelvaroq at https://kelvaroq.eu and KittyCat).",
+  "Fixed Ultrawide 'Native / Desktop (Ultrawide safe)' launching at 4K (3840x2160): MiniXS v2.0+ builds now explicitly pass --res native so ultrawide monitors (21:9 / 32:9) resolve their real desktop resolution automatically.",
+  "Linux AMD GPU & vkd3d-proton guards: automatically defaults AMD_VULKAN_ICD=RADV on AMD Linux GPUs when unset, and strips pipeline_library_app_cache from non-user-explicit VKD3D_CONFIG values when LARP_PIPELINE_BLOBS=0 is active.",
+  "Added MiniXS v2.1.2-rc.8 Advanced Troubleshooting toggle for the dedicated raw-input mouse thread (default on; emits LARP_MOUSE_RAW_THREAD=0 only when unchecked) with f10-sync.json support.",
 ];
