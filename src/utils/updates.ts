@@ -90,15 +90,16 @@ export function isReleaseTagNewer(candidate: string, current: string): boolean {
 }
 
 /**
- * Filters GitHub releases based on verified tester status:
- * - General public (`isVerifiedTester === false`) ONLY sees stable (`!r.prerelease`) releases.
- * - Verified testers (`isVerifiedTester === true`) see both stable and pre-release builds.
+ * Filters GitHub releases based on verified tester status or opt-in pre-release channel:
+ * - Default (`isVerifiedTester === false && includePrereleases === false`): stable (`!r.prerelease`) only.
+ * - Verified testers OR users who opted into Pre-Release / RC builds see both stable and pre-release builds.
  */
 export function filterVisibleMiniViReleases(
   releases: MiniViReleaseInfo[],
-  isVerifiedTester: boolean
+  isVerifiedTester: boolean,
+  includePrereleases = false
 ): MiniViReleaseInfo[] {
-  if (isVerifiedTester) return releases;
+  if (isVerifiedTester || includePrereleases) return releases;
   return releases.filter((r) => !r.prerelease);
 }
 
@@ -129,17 +130,34 @@ export function pickRecommendedStableRelease(
 }
 
 /**
- * Returns the recommended non-prerelease MiniVI GitHub release if it is newer than
- * the user's currently selected build (so returning users see a clear update banner).
+ * Returns the recommended MiniVI GitHub release if it is newer than the user's currently
+ * selected build. When `includePrereleases` is enabled, also considers non-warned pre-release /
+ * RC builds (e.g. `v2.2.0-rc.3`) if newer than the recommended stable release.
  */
 export function findNewerStableMiniViRelease(
   releases: MiniViReleaseInfo[],
   activeBuild: InstalledBuild | null,
-  advisories: LauncherAdvisories | null
+  advisories: LauncherAdvisories | null,
+  includePrereleases = false
 ): MiniViReleaseInfo | null {
   if (!activeBuild || releases.length === 0) return null;
 
-  const candidate = pickRecommendedStableRelease(releases, advisories);
+  let candidate = pickRecommendedStableRelease(releases, advisories);
+  if (includePrereleases) {
+    const newestPrerelease = releases
+      .filter((r) => r.prerelease)
+      .map((r) => {
+        const remoteWarning = advisories?.recalled_builds?.[r.tag_name] ?? null;
+        return remoteWarning && !r.warning ? { ...r, warning: remoteWarning } : r;
+      })
+      .find((r) => !r.warning);
+    if (
+      newestPrerelease &&
+      (!candidate || isReleaseTagNewer(newestPrerelease.tag_name, candidate.tag_name))
+    ) {
+      candidate = newestPrerelease;
+    }
+  }
   if (!candidate) return null;
   if (candidate.tag_name === activeBuild.version) return null;
   if (!isReleaseTagNewer(candidate.tag_name, activeBuild.version)) return null;

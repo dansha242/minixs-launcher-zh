@@ -392,9 +392,11 @@ pub fn list_victory_logs() -> Vec<LogFileSummary> {
             }
         }
     }
-    if crate::config::is_portable_mode() {
-        let portable_logs = crate::config::launcher_data_dir().join("logs");
-        for item in list_victory_logs_in(&portable_logs) {
+    let cfg_data_root = crate::config::load_config_from(&crate::config::config_file_path())
+        .data_root_dir;
+    if let Some(root) = crate::config::resolve_global_data_root(cfg_data_root.as_deref()) {
+        let unified_logs = root.join("logs");
+        for item in list_victory_logs_in(&unified_logs) {
             if !all.iter().any(|existing: &LogFileSummary| existing.path == item.path) {
                 all.push(item);
             }

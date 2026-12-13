@@ -1571,11 +1571,17 @@ export default function App() {
     ? state.config.tester_name?.trim() || "Tester"
     : null;
   const isSourceBuild = activeBuild?.source === "source";
-  const visibleReleases = filterVisibleMiniViReleases(releases, isVerifiedTester);
+  const includePrereleases = Boolean(state.config.include_prereleases);
+  const visibleReleases = filterVisibleMiniViReleases(
+    releases,
+    isVerifiedTester,
+    includePrereleases
+  );
   const miniViUpdateRelease = findNewerStableMiniViRelease(
     visibleReleases,
     activeBuild ?? null,
-    advisories
+    advisories,
+    includePrereleases
   );
 
   const presenceAlreadyEnabled = state.config.presence_opt_in === true;
@@ -1901,6 +1907,19 @@ export default function App() {
                     : "Prerelease warning banner re-enabled."
                 );
               }}
+              onSetIncludePrereleases={async (enabled) => {
+                try {
+                  const config = await api.setIncludePrereleases(enabled);
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                  showToast(
+                    enabled
+                      ? "Pre-Release / RC build channel enabled (experimental testing builds now shown)."
+                      : "Switched back to Stable builds only."
+                  );
+                } catch (e) {
+                  showToast(`Could not update build channel: ${e}`);
+                }
+              }}
               onAutoTuneForPc={handleAutoTuneForPc}
               autoTuning={autoTuning}
               onCheckSelfUpdate={handleCheckSelfUpdate}
@@ -2082,6 +2101,59 @@ export default function App() {
                     ? "Prerelease warning banner hidden for test builds."
                     : "Prerelease warning banner re-enabled."
                 );
+              }}
+              includePrereleases={Boolean(state.config.include_prereleases)}
+              onToggleIncludePrereleases={async (enabled) => {
+                try {
+                  const config = await api.setIncludePrereleases(enabled);
+                  setState((prev) => (prev ? { ...prev, config } : prev));
+                  showToast(
+                    enabled
+                      ? "Pre-Release / RC build channel enabled (experimental builds now appear in Updates & Builds)."
+                      : "Pre-Release / RC build channel disabled (Stable builds only)."
+                  );
+                } catch (e) {
+                  showToast(`Could not update build channel: ${e}`);
+                }
+              }}
+              dataRootDir={state.config.data_root_dir ?? null}
+              portableMode={Boolean(state.portable_mode)}
+              launcherDataDir={state.launcher_data_dir ?? null}
+              onPickDataRootDir={async () => {
+                const picked = await api.pickFolder(
+                  "Select Unified Data & Cache Root Folder"
+                );
+                if (!picked) return;
+                try {
+                  const res = await api.setDataRootDir(picked);
+                  const fresh = await api.getBootstrapState().catch(() => null);
+                  if (fresh) {
+                    setState(fresh);
+                  } else {
+                    setState((prev) =>
+                      prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+                    );
+                  }
+                  showToast(`Unified Data & Cache root set to ${picked}.`);
+                } catch (e) {
+                  showToast(`Could not set data root: ${e}`, "error");
+                }
+              }}
+              onClearDataRootDir={async () => {
+                try {
+                  const res = await api.setDataRootDir(null);
+                  const fresh = await api.getBootstrapState().catch(() => null);
+                  if (fresh) {
+                    setState(fresh);
+                  } else {
+                    setState((prev) =>
+                      prev ? { ...prev, config: res.config, preflight: res.preflight } : prev
+                    );
+                  }
+                  showToast("Unified Data & Cache root reset to default.");
+                } catch (e) {
+                  showToast(`Could not clear data root: ${e}`, "error");
+                }
               }}
               autoSendReports={state.config.auto_send_reports}
               reportEndpointUrl={state.config.report_endpoint_url}

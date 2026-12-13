@@ -3545,6 +3545,8 @@ mod tests {
             gpu_vram_mb: 12288,
             gpu_vendor: "nvidia".to_owned(),
             commit_available_gb: Some(20.0),
+            cpu_name: "AMD Ryzen 7 7800X3D".to_owned(),
+            cpu_logical_cores: 16,
         };
         let sanitize = crate::sanitizer::SanitizeContext::default();
         let clean_report = crate::doctor::diagnose_log_content(

@@ -26,6 +26,7 @@ export interface MemoryEstimate {
   isHighRes: boolean;
   gpuName: string;
   physicalVramGb: number;
+  isVramOverridden: boolean;
   usableVramGb: number;
   usableRatio: number;
   estimatedVramGb: number;
@@ -156,7 +157,15 @@ export function estimateMemoryBudget({
   const resolutionBucket = resolveResolutionBucket(consoleProfile, settings, desktopHeight);
   const isHighRes = resolutionBucket === "1440p" || resolutionBucket === "4k";
 
-  const physicalVramGb = gpu.vram_mb > 0 ? round2(gpu.vram_mb / 1024) : 8.0;
+  const manualVramGb =
+    typeof settings.vram_override_gb === "number" &&
+    Number.isFinite(settings.vram_override_gb) &&
+    settings.vram_override_gb > 0
+      ? clamp(Math.round(settings.vram_override_gb), 2, 64)
+      : null;
+  const isVramOverridden = manualVramGb != null;
+  const physicalVramGb =
+    manualVramGb != null ? manualVramGb : gpu.vram_mb > 0 ? round2(gpu.vram_mb / 1024) : 8.0;
   const usableRatio = isWindows ? 0.84 : 0.88;
   const usableOffset = isWindows ? 0.15 : 0.1;
   const usableVramGb = round2(Math.max(1.5, physicalVramGb * usableRatio - usableOffset));
@@ -295,6 +304,7 @@ export function estimateMemoryBudget({
     isHighRes,
     gpuName: gpu.name || "Detected GPU",
     physicalVramGb,
+    isVramOverridden,
     usableVramGb,
     usableRatio,
     estimatedVramGb,

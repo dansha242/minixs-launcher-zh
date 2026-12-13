@@ -30,18 +30,18 @@ use tokio::sync::Mutex;
 use crate::config::{
     apply_launch_settings_to_config, apply_portwatch_lab_isolation,
     build_play_args_for_build_version,
-    build_play_env, build_portwatch_lab_isolated_settings, clear_cache_contents_safely,
+    build_play_env_with_root, build_portwatch_lab_isolated_settings, clear_cache_contents_safely,
     config_file_path, create_save_backup as create_save_backup_files, default_cache_dir,
     default_cache_dir_for_version, default_data_dir,
     delete_save_backup as delete_save_backup_files, detect_migratable_save_sources,
     discover_save_folders, effective_env_prefix,
     effective_frame_gen_type, ensure_builtin_profiles, existing_legacy_victory_cache_dir,
-    f10_sync_file_path, has_explicit_launcher_sync_disabled,
+    f10_sync_file_path_with_root, has_explicit_launcher_sync_disabled,
     import_save_folder as import_save_folder_files, is_builtin_profile_id, is_minivi_v2_version,
     launcher_data_dir, list_save_backups as list_save_backup_entries, load_config_from,
     migrate_config_rt_modes,
     normalize_perf_log_share_mode, reconcile_builtin_profiles_for_version,
-    record_minivi_version_launch, resolve_data_dir,
+    record_minivi_version_launch, resolve_data_dir_with_root, resolve_global_data_root,
     restore_save_backup as restore_save_backup_files, sanitize_extra_vars, save_config_to,
     select_profile_in_config, should_auto_run_v1_shader_warmup, sync_victory_menu_file,
     update_custom_profile_in_config, validate_game_dir_path, validate_game_dir_structure,
@@ -52,11 +52,11 @@ use crate::config::{
 };
 use crate::hardware::{
     apply_v2_default_rt_on_build_switch, classify_preset_slug, classify_rt_mode, detect_hardware,
-    is_portwatch_lab_profile, portwatch_lab_profile, portwatch_lab_rt_profile,
-    portwatch_lab_rt_settings_for_version, portwatch_lab_settings, recommend_settings_for_version,
-    safe_8gb_16gb_profile, safe_8gb_16gb_settings_for_version, HardwareInfo,
-    HardwareRecommendation, VramTier,
-    PORTWATCH_LAB_PROFILE_ID, PORTWATCH_LAB_RT_PROFILE_ID, SAFE_8GB_16GB_PROFILE_ID,
+    effective_hardware_with_vram_override, is_portwatch_lab_profile, portwatch_lab_profile,
+    portwatch_lab_rt_profile, portwatch_lab_rt_settings_for_version, portwatch_lab_settings,
+    recommend_settings_for_version, safe_8gb_16gb_profile, safe_8gb_16gb_settings_for_version,
+    HardwareInfo, HardwareRecommendation, VramTier, PORTWATCH_LAB_PROFILE_ID,
+    PORTWATCH_LAB_RT_PROFILE_ID, SAFE_8GB_16GB_PROFILE_ID,
 };
 use crate::lab_runs::{
     attach_presentmon_to_run, build_objective_report_markdown, lab_runs_file_path,
@@ -429,13 +429,27 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
     if let Some(t) = theme_override {
         cfg_out.theme = t;
     }
+    let global_root = resolve_global_data_root(cfg_out.data_root_dir.as_deref());
     let save_folders =
         discover_save_folders(&runtime_home, cfg_out.launch_settings.data_dir.as_deref());
-    let active_data_dir = resolve_data_dir(&runtime_home, &cfg_out.launch_settings);
+    let active_data_dir =
+        resolve_data_dir_with_root(&runtime_home, &cfg_out.launch_settings, global_root.as_deref());
     let migratable_save_sources = detect_migratable_save_sources(&runtime_home, &active_data_dir);
     let relaunched_after_update = std::env::args().any(|a| a == "--updated");
     let is_v2_build = preflight.is_v2_build;
-    let recommendation = recommend_settings_for_version(&state.hardware, is_v2_build);
+    let eff_hw = effective_hardware_with_vram_override(
+        &state.hardware,
+        cfg_out.launch_settings.vram_override_gb,
+    );
+    let recommendation = recommend_settings_for_version(&eff_hw, is_v2_build);
+    let effective_default_cache = global_root
+        .as_ref()
+        .map(|r| r.join("cache"))
+        .unwrap_or_else(|| default_cache_dir_for_version(&runtime_home, is_v2_build));
+    let effective_default_data = global_root
+        .as_ref()
+        .map(|r| r.join("data"))
+        .unwrap_or_else(|| default_data_dir(&runtime_home));
     Ok(BootstrapState {
         hardware: state.hardware.clone(),
         recommendation,
@@ -448,14 +462,10 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapStat
         session_logs,
         victory_logs,
         victory_home_path: runtime_home.to_string_lossy().into_owned(),
-        default_cache_dir: default_cache_dir_for_version(&runtime_home, is_v2_build)
-            .to_string_lossy()
-            .into_owned(),
+        default_cache_dir: effective_default_cache.to_string_lossy().into_owned(),
         legacy_cache_dir: existing_legacy_victory_cache_dir(&runtime_home, is_v2_build)
             .map(|p| p.to_string_lossy().into_owned()),
-        default_data_dir: default_data_dir(&runtime_home)
-            .to_string_lossy()
-            .into_owned(),
+        default_data_dir: effective_default_data.to_string_lossy().into_owned(),
         save_folders,
         migratable_save_sources,
         pipeline_sync_status: crate::pipelines::read_current_sync_status(),
@@ -484,7 +494,9 @@ async fn list_migratable_save_sources(
 ) -> Result<Vec<SaveMigrationSource>, String> {
     let cfg = state.config.lock().await.clone();
     let runtime_home = victory_home_dir();
-    let active_data = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
+    let active_data =
+        resolve_data_dir_with_root(&runtime_home, &cfg.launch_settings, global_root.as_deref());
     Ok(detect_migratable_save_sources(&runtime_home, &active_data))
 }
 
@@ -501,7 +513,9 @@ async fn create_save_backup(
 ) -> Result<SaveBackupInfo, String> {
     let cfg = state.config.lock().await.clone();
     let runtime_home = victory_home_dir();
-    let active_data = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
+    let active_data =
+        resolve_data_dir_with_root(&runtime_home, &cfg.launch_settings, global_root.as_deref());
     tokio::task::spawn_blocking(move || {
         create_save_backup_files(&runtime_home, &active_data, label.as_deref())
     })
@@ -520,7 +534,9 @@ async fn restore_save_backup(
     }
     let cfg = state.config.lock().await.clone();
     let runtime_home = victory_home_dir();
-    let active_data = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
+    let active_data =
+        resolve_data_dir_with_root(&runtime_home, &cfg.launch_settings, global_root.as_deref());
     tokio::task::spawn_blocking(move || {
         restore_save_backup_files(&runtime_home, &active_data, &backup_id)?;
         Ok::<Vec<SaveBackupInfo>, anyhow::Error>(list_save_backup_entries(&runtime_home))
@@ -540,7 +556,9 @@ async fn import_save_folder(
     }
     let cfg = state.config.lock().await.clone();
     let runtime_home = victory_home_dir();
-    let active_data = resolve_data_dir(&runtime_home, &cfg.launch_settings);
+    let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
+    let active_data =
+        resolve_data_dir_with_root(&runtime_home, &cfg.launch_settings, global_root.as_deref());
     let title_dir = cfg.title_dir.map(PathBuf::from);
     let src = PathBuf::from(source_dir.trim());
     tokio::task::spawn_blocking(move || {
@@ -569,7 +587,12 @@ async fn delete_save_backup(backup_id: String) -> Result<Vec<SaveBackupInfo>, St
 async fn open_saves_folder(state: State<'_, AppState>) -> Result<(), String> {
     let cfg = state.config.lock().await.clone();
     let runtime_home = victory_home_dir();
-    let dir = v2_saves_slot_dir(&resolve_data_dir(&runtime_home, &cfg.launch_settings));
+    let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
+    let dir = v2_saves_slot_dir(&resolve_data_dir_with_root(
+        &runtime_home,
+        &cfg.launch_settings,
+        global_root.as_deref(),
+    ));
     let _ = std::fs::create_dir_all(&dir);
     open_in_file_manager(&dir, false);
     Ok(())
@@ -593,6 +616,7 @@ async fn open_cache_folder(
 ) -> Result<String, String> {
     let cfg = state.config.lock().await.clone();
     let runtime_home = victory_home_dir();
+    let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
     let is_v2 = preflight_for_cfg(&cfg, &state.hardware).is_v2_build;
     let target = if legacy.unwrap_or(false) {
         default_cache_dir(&runtime_home)
@@ -604,6 +628,8 @@ async fn open_cache_folder(
         .filter(|s| !s.is_empty())
     {
         PathBuf::from(custom)
+    } else if let Some(root) = global_root {
+        root.join("cache")
     } else {
         default_cache_dir_for_version(&runtime_home, is_v2)
     };
@@ -639,6 +665,7 @@ async fn clear_cache_folder(
     let runtime_home = victory_home_dir();
     let (target, is_custom, is_v2) = {
         let cfg = state.config.lock().await.clone();
+        let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
         let is_v2 = preflight_for_cfg(&cfg, &state.hardware).is_v2_build;
         if legacy.unwrap_or(false) {
             (default_cache_dir(&runtime_home), false, is_v2)
@@ -650,6 +677,8 @@ async fn clear_cache_folder(
             .filter(|s| !s.is_empty())
         {
             (PathBuf::from(custom), true, is_v2)
+        } else if let Some(root) = global_root {
+            (root.join("cache"), true, is_v2)
         } else {
             (default_cache_dir_for_version(&runtime_home, is_v2), false, is_v2)
         }
@@ -1005,15 +1034,17 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
     let active_ver = cfg.active_build().map(|b| b.version.clone());
     let is_v2 = active_build_is_v2(&cfg);
     let is_lab = is_portwatch_lab_profile(&cfg.active_profile_id);
+    let prev_vram_override = cfg.launch_settings.vram_override_gb;
+    let eff_hw = effective_hardware_with_vram_override(&state.hardware, prev_vram_override);
     let mut rec = if cfg.active_profile_id == PORTWATCH_LAB_RT_PROFILE_ID {
-        portwatch_lab_rt_settings_for_version(&state.hardware, active_ver.as_deref())
+        portwatch_lab_rt_settings_for_version(&eff_hw, active_ver.as_deref())
     } else if cfg.active_profile_id == PORTWATCH_LAB_PROFILE_ID {
-        portwatch_lab_settings(&state.hardware)
+        portwatch_lab_settings(&eff_hw)
     } else if cfg.active_profile_id == SAFE_8GB_16GB_PROFILE_ID {
         let active_ver = cfg.active_build().map(|b| b.version.clone());
-        safe_8gb_16gb_settings_for_version(&state.hardware, active_ver.as_deref())
+        safe_8gb_16gb_settings_for_version(&eff_hw, active_ver.as_deref())
     } else {
-        recommend_settings_for_version(&state.hardware, is_v2).settings
+        recommend_settings_for_version(&eff_hw, is_v2).settings
     };
     rec.mouse_keyboard = prev_mnk;
     if is_lab {
@@ -1021,6 +1052,7 @@ async fn reset_to_recommended(state: State<'_, AppState>) -> Result<LauncherConf
     }
     rec.cache_dir = prev_cache;
     rec.data_dir = prev_data;
+    rec.vram_override_gb = prev_vram_override;
 
     cfg.launch_settings = rec.clone();
     cfg.auto_settings_applied = true;
@@ -1042,24 +1074,26 @@ async fn auto_tune_for_pc(state: State<'_, AppState>) -> Result<LauncherConfig, 
     let prev_fullscreen = cfg.launch_settings.fullscreen;
     let prev_cache = cfg.launch_settings.cache_dir.clone();
     let prev_data = cfg.launch_settings.data_dir.clone();
+    let prev_vram_override = cfg.launch_settings.vram_override_gb;
+    let eff_hw = effective_hardware_with_vram_override(&state.hardware, prev_vram_override);
 
     let active_ver = cfg.active_build().map(|b| b.version.clone());
     let is_v2 = active_build_is_v2(&cfg);
-    let is_8gb_16gb_rig = state.hardware.gpu.vram_tier == VramTier::Low8Gb
-        && state.hardware.system_ram_mb > 0
-        && state.hardware.system_ram_mb <= 18_432;
+    let is_8gb_16gb_rig = eff_hw.gpu.vram_tier == VramTier::Low8Gb
+        && eff_hw.system_ram_mb > 0
+        && eff_hw.system_ram_mb <= 18_432;
 
     let (target_profile_id, mut tuned) = if is_8gb_16gb_rig
         && cfg.profiles.iter().any(|p| p.id == SAFE_8GB_16GB_PROFILE_ID)
     {
         (
             SAFE_8GB_16GB_PROFILE_ID.to_owned(),
-            safe_8gb_16gb_settings_for_version(&state.hardware, active_ver.as_deref()),
+            safe_8gb_16gb_settings_for_version(&eff_hw, active_ver.as_deref()),
         )
     } else {
         (
             "default".to_owned(),
-            recommend_settings_for_version(&state.hardware, is_v2).settings,
+            recommend_settings_for_version(&eff_hw, is_v2).settings,
         )
     };
 
@@ -1067,6 +1101,7 @@ async fn auto_tune_for_pc(state: State<'_, AppState>) -> Result<LauncherConfig, 
     tuned.fullscreen = prev_fullscreen;
     tuned.cache_dir = prev_cache;
     tuned.data_dir = prev_data;
+    tuned.vram_override_gb = prev_vram_override;
     tuned.frame_gen_type = effective_frame_gen_type(
         &tuned.frame_gen_type,
         state.hardware.gpu.supports_dlss_fg,
@@ -1197,8 +1232,14 @@ async fn install_release(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
-    let tester_key = state.config.lock().await.tester_key.clone();
-    check_release_install_allowed(&release, tester_key.as_deref())?;
+    let (tester_key, include_prereleases, prev_build_dir) = {
+        let cfg = state.config.lock().await;
+        let prev_dir = cfg
+            .active_build()
+            .and_then(|b| Path::new(&b.exe_path).parent().map(Path::to_path_buf));
+        (cfg.tester_key.clone(), cfg.include_prereleases, prev_dir)
+    };
+    check_release_install_allowed(&release, tester_key.as_deref(), include_prereleases)?;
 
     let installed = install_minivi_release(&app, &release)
         .await
@@ -1207,6 +1248,13 @@ async fn install_release(
     // Auto-provision D3D12 Agility SDK 1.620+ for v2.0 builds immediately on download (copies
     // from shared cache / sibling build folder, or runs `MiniVI.exe get-d3d12` + caches it).
     let installed_exe = PathBuf::from(&installed.exe_path);
+    if let Some(dest_dir) = installed_exe.parent() {
+        let _ = crate::updater::preserve_companion_dlls_between_builds(
+            prev_build_dir.as_deref(),
+            &managed_builds_dir(),
+            dest_dir,
+        );
+    }
     let _ = ensure_v2_agility_sdk_provisioned(
         &installed_exe,
         Some(&installed.version),
@@ -1226,13 +1274,18 @@ async fn install_release(
     .await;
 
     let mut cfg = state.config.lock().await;
+    let had_prev_build = cfg.active_build().is_some();
     let prev_was_v2 = active_build_is_v2(&cfg);
     let next_is_v2 = installed_build_is_v2(&installed);
     cfg.builds.retain(|b| b.id != installed.id);
     cfg.active_build_id = Some(installed.id.clone());
     let next_ver = installed.version.clone();
     cfg.builds.insert(0, installed);
-    apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+    // Preserve user-tuned settings across build updates; only auto-enable v2 HW RT default when
+    // upgrading from an existing legacy v1 build to v2.
+    if had_prev_build && !prev_was_v2 && next_is_v2 {
+        apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+    }
     reconcile_builtin_profiles_for_version(
         &mut cfg,
         state.hardware.gpu.vram_tier == VramTier::Low8Gb,
@@ -1260,18 +1313,34 @@ async fn build_from_source(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
+    let prev_build_dir = state
+        .config
+        .lock()
+        .await
+        .active_build()
+        .and_then(|b| Path::new(&b.exe_path).parent().map(Path::to_path_buf));
     let installed = sync_and_build_from_source(&app, &state.runner, &profile)
         .await
         .map_err(|e| format!("{e:#}"))?;
+    if let Some(dest_dir) = Path::new(&installed.exe_path).parent() {
+        let _ = crate::updater::preserve_companion_dlls_between_builds(
+            prev_build_dir.as_deref(),
+            &managed_builds_dir(),
+            dest_dir,
+        );
+    }
 
     let mut cfg = state.config.lock().await;
+    let had_prev_build = cfg.active_build().is_some();
     let prev_was_v2 = active_build_is_v2(&cfg);
     let next_is_v2 = installed_build_is_v2(&installed);
     cfg.builds.retain(|b| b.id != installed.id);
     cfg.active_build_id = Some(installed.id.clone());
     let next_ver = installed.version.clone();
     cfg.builds.insert(0, installed);
-    apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+    if had_prev_build && !prev_was_v2 && next_is_v2 {
+        apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+    }
     reconcile_builtin_profiles_for_version(
         &mut cfg,
         state.hardware.gpu.vram_tier == VramTier::Low8Gb,
@@ -1329,26 +1398,42 @@ async fn select_active_build(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ConfigAndPreflight, String> {
-    let selected = {
+    let (selected, prev_build_dir) = {
         let mut cfg = state.config.lock().await;
+        let prev_dir = cfg
+            .active_build()
+            .and_then(|b| Path::new(&b.exe_path).parent().map(Path::to_path_buf));
+        let had_prev_build = cfg.active_build().is_some();
         let prev_was_v2 = active_build_is_v2(&cfg);
         let Some(found) = cfg.builds.iter().find(|b| b.id == build_id).cloned() else {
             return Err("Selected build was not found in launcher registry.".to_owned());
         };
         let next_is_v2 = installed_build_is_v2(&found);
         cfg.active_build_id = Some(build_id);
-        apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+        if had_prev_build && !prev_was_v2 && next_is_v2 {
+            apply_v2_default_rt_on_build_switch(&mut cfg, &state.hardware, prev_was_v2, next_is_v2);
+        }
         reconcile_builtin_profiles_for_version(
             &mut cfg,
             state.hardware.gpu.vram_tier == VramTier::Low8Gb,
             Some(found.version.as_str()),
         );
         save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
-        found
+        (found, prev_dir)
     };
 
     let selected_exe = PathBuf::from(&selected.exe_path);
     if selected_exe.is_file() {
+        let builds_root = managed_builds_dir();
+        if selected.source != "local" {
+            if let Some(dest_dir) = selected_exe.parent() {
+                let _ = crate::updater::preserve_companion_dlls_between_builds(
+                    prev_build_dir.as_deref(),
+                    &builds_root,
+                    dest_dir,
+                );
+            }
+        }
         let mut emitted_status = false;
         let _ = ensure_v2_agility_sdk_provisioned(
             &selected_exe,
@@ -1527,7 +1612,10 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     };
 
     let runtime_home = victory_home_dir();
-    if !is_lab_run {
+    let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
+    let is_v2_build = build_requires_agility_sdk_620(Some(&build.version), Some(&build_exe));
+    // Only sync legacy `victory-settings.txt` on v1 builds so v2.0+ user-tuned settings stay untouched.
+    if !is_lab_run && !is_v2_build {
         let _ = sync_victory_menu_file(&runtime_home, &effective_settings);
     }
     {
@@ -1541,7 +1629,6 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         &state.hardware,
         effective_settings.gpu_adapter.as_deref(),
     ));
-    let is_v2_build = build_requires_agility_sdk_620(Some(&build.version), Some(&build_exe));
     let mut play_args = build_play_args_for_build_version(
         &title_exe,
         &effective_settings,
@@ -1549,22 +1636,25 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         is_v2_build,
         Some(&build.version),
     );
-    let mut extra_env = build_play_env(&runtime_home, &effective_settings);
-    if crate::config::is_portable_mode() {
-        let portable_logs = launcher_data_dir().join("logs");
-        let _ = std::fs::create_dir_all(&portable_logs);
-        let portable_logs_str = portable_logs.to_string_lossy().into_owned();
+    let mut extra_env =
+        build_play_env_with_root(&runtime_home, &effective_settings, global_root.as_deref());
+    if let Some(ref root) = global_root {
+        let _ = std::fs::create_dir_all(root.join("data"));
+        let _ = std::fs::create_dir_all(root.join("cache"));
+        let unified_logs = root.join("logs");
+        let _ = std::fs::create_dir_all(&unified_logs);
+        let unified_logs_str = unified_logs.to_string_lossy().into_owned();
         if !extra_env
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("LARP_LOG_DIR"))
         {
-            extra_env.push(("LARP_LOG_DIR".to_owned(), portable_logs_str.clone()));
+            extra_env.push(("LARP_LOG_DIR".to_owned(), unified_logs_str.clone()));
         }
         if !extra_env
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("VICTORY_LOG_DIR"))
         {
-            extra_env.push(("VICTORY_LOG_DIR".to_owned(), portable_logs_str));
+            extra_env.push(("VICTORY_LOG_DIR".to_owned(), unified_logs_str));
         }
     }
     if is_lab_run {
@@ -1575,7 +1665,8 @@ async fn launch_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         });
     }
     let f10_sync_path = if !is_lab_run && !has_explicit_launcher_sync_disabled(&effective_settings) {
-        let p = f10_sync_file_path(&runtime_home, &effective_settings);
+        let p =
+            f10_sync_file_path_with_root(&runtime_home, &effective_settings, global_root.as_deref());
         if let Some(parent) = p.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -1980,7 +2071,12 @@ async fn run_helper(
     }
 
     let runtime_home = victory_home_dir();
-    let extra_env = build_play_env(&runtime_home, &cfg.launch_settings);
+    let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
+    let extra_env = build_play_env_with_root(
+        &runtime_home,
+        &cfg.launch_settings,
+        global_root.as_deref(),
+    );
 
     if action == "nv-profile" || action == "nv-profile-1024" || action == "nv-profile-remove" {
         let is_remove = action == "nv-profile-remove";
@@ -2356,7 +2452,12 @@ async fn sync_f10_settings(
 ) -> Result<Option<F10SettingsSyncedPayload>, String> {
     let sync_path = {
         let cfg = state.config.lock().await;
-        f10_sync_file_path(&victory_home_dir(), &cfg.launch_settings)
+        let global_root = resolve_global_data_root(cfg.data_root_dir.as_deref());
+        f10_sync_file_path_with_root(
+            &victory_home_dir(),
+            &cfg.launch_settings,
+            global_root.as_deref(),
+        )
     };
     crate::runner::sync_f10_settings_from_disk(&app, &sync_path)
         .await
@@ -2613,11 +2714,12 @@ async fn export_report_bundle(state: State<'_, AppState>) -> Result<ReportBundle
 }
 
 #[tauri::command]
-async fn open_victory_logs_folder() -> Result<(), String> {
-    if crate::config::is_portable_mode() {
-        let portable_logs = launcher_data_dir().join("logs");
-        let _ = std::fs::create_dir_all(&portable_logs);
-        open_in_file_manager(&portable_logs, false);
+async fn open_victory_logs_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let data_root_dir = state.config.lock().await.data_root_dir.clone();
+    if let Some(root) = resolve_global_data_root(data_root_dir.as_deref()) {
+        let unified_logs = root.join("logs");
+        let _ = std::fs::create_dir_all(&unified_logs);
+        open_in_file_manager(&unified_logs, false);
         return Ok(());
     }
     let larp_logs = crate::config::larp_home_dir().join("logs");
@@ -3278,6 +3380,45 @@ async fn set_hide_prerelease_warning(
     cfg.hide_prerelease_warning = hide;
     save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn set_include_prereleases(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let mut cfg = state.config.lock().await;
+    cfg.include_prereleases = enabled;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn set_data_root_dir(
+    data_root_dir: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ConfigAndPreflight, String> {
+    let cleaned = data_root_dir
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(ref dir) = cleaned {
+        let p = Path::new(dir);
+        if crate::mods::has_parent_traversal(p) {
+            return Err("Refusing data root path containing '..' traversal.".to_owned());
+        }
+        std::fs::create_dir_all(p.join("data"))
+            .map_err(|e| format!("Could not create data subfolder in {dir}: {e}"))?;
+        std::fs::create_dir_all(p.join("cache"))
+            .map_err(|e| format!("Could not create cache subfolder in {dir}: {e}"))?;
+    }
+    let mut cfg = state.config.lock().await;
+    cfg.data_root_dir = cleaned;
+    save_config_to(&config_file_path(), &cfg).map_err(|e| format!("{e:#}"))?;
+    let preflight = preflight_for_cfg(&cfg, &state.hardware);
+    Ok(ConfigAndPreflight {
+        config: cfg.clone(),
+        preflight,
+    })
 }
 
 #[tauri::command]
@@ -4354,6 +4495,8 @@ pub fn run() {
             clear_tester_key,
             set_tester_show_name_default,
             set_hide_prerelease_warning,
+            set_include_prereleases,
+            set_data_root_dir,
             update_tester_name,
             submit_tester_application,
             claim_tester_key,

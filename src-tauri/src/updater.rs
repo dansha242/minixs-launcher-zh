@@ -137,28 +137,36 @@ pub struct MiniViReleaseInfo {
 
 /// Filters MiniVI releases based on verified tester status:
 /// general public users only see stable (`!prerelease`) releases; verified testers see both
-/// stable and pre-release builds.
+/// Filters GitHub releases based on verified tester status or opt-in pre-release channel:
+/// - Default (`!is_verified_tester && !include_prereleases`): stable (`!r.prerelease`) only.
+/// - Verified testers OR users who opted into Pre-Release / RC builds see both stable and pre-release builds.
 #[allow(dead_code)]
 pub fn filter_releases_for_user(
     releases: Vec<MiniViReleaseInfo>,
     is_verified_tester: bool,
+    include_prereleases: bool,
 ) -> Vec<MiniViReleaseInfo> {
-    if is_verified_tester {
+    if is_verified_tester || include_prereleases {
         releases
     } else {
         releases.into_iter().filter(|r| !r.prerelease).collect()
     }
 }
 
-/// Guards `install_release` so pre-release builds cannot be downloaded without a verified tester key.
+/// Guards `install_release` so pre-release / RC builds require either opting into the
+/// Pre-Release / RC build channel in Settings or holding a verified tester key.
 pub fn check_release_install_allowed(
     release: &MiniViReleaseInfo,
     tester_key: Option<&str>,
+    include_prereleases: bool,
 ) -> std::result::Result<(), String> {
     if release.prerelease {
         let has_key = tester_key.map(str::trim).is_some_and(|s| !s.is_empty());
-        if !has_key {
-            return Err("Pre-release builds require a verified tester key.".to_owned());
+        if !has_key && !include_prereleases {
+            return Err(
+                "Pre-release / RC builds require enabling 'Include Pre-Release / RC Builds' in Settings (or a verified tester key)."
+                    .to_owned(),
+            );
         }
     }
     Ok(())
@@ -1523,6 +1531,143 @@ where
         sha256: actual_sha,
         installed_at: chrono::Utc::now().to_rfc3339(),
     })
+}
+
+/// Subdirectory names beside `MiniXS.exe` that hold user-installed companion SDK DLLs
+/// (XeSS 3.0, DLSS/Streamline, AMD FSR / DittoSR) which should carry over automatically when
+/// updating or switching between managed builds.
+const PRESERVED_COMPANION_DIRS: &[&str] = &[
+    "xess",
+    "dlss",
+    "fsr",
+    "fidelityfx",
+    "dittosr",
+    "amd-sdk",
+];
+
+fn is_preserved_loose_companion_dll(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if !lower.ends_with(".dll") {
+        return false;
+    }
+    lower.starts_with("libxess")
+        || lower.starts_with("libxell")
+        || lower.starts_with("nvngx_")
+        || lower.starts_with("sl.")
+        || lower.starts_with("amd_fidelityfx")
+        || lower == "d3dcompiler_47.dll"
+}
+
+fn copy_dir_missing_files_safely(
+    src_dir: &Path,
+    dst_dir: &Path,
+    depth: u8,
+    copied: &mut Vec<String>,
+) {
+    if depth == 0 || !src_dir.is_dir() || crate::mods::is_symlink_or_reparse_point(src_dir) {
+        return;
+    }
+    if std::fs::create_dir_all(dst_dir).is_err() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(src_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let src_path = entry.path();
+        let name = entry.file_name();
+        let dst_path = dst_dir.join(&name);
+        if ft.is_dir() {
+            copy_dir_missing_files_safely(&src_path, &dst_path, depth - 1, copied);
+        } else if ft.is_file() && !dst_path.exists() {
+            if std::fs::copy(&src_path, &dst_path).is_ok() {
+                copied.push(dst_path.to_string_lossy().into_owned());
+            }
+        }
+    }
+}
+
+/// Preserves user-installed companion SDK folders (`xess/`, `dlss/`, `fsr/`, `fidelityfx/`,
+/// `dittosr/`, `amd-sdk/`) and loose companion DLLs (`libxess*.dll`, `libxell*.dll`, `nvngx_*.dll`,
+/// `sl.*.dll`, `amd_fidelityfx*.dll`, `d3dcompiler_47.dll`) when updating or switching builds.
+///
+/// Never overwrites existing files in `dest_build_dir`, never copies `MiniXS.exe` / `MiniVI.exe`
+/// or `winmm.dll` / `d3d12.dll` proxies, and skips symlinks.
+pub fn preserve_companion_dlls_between_builds(
+    prev_build_dir: Option<&Path>,
+    builds_root: &Path,
+    dest_build_dir: &Path,
+) -> Vec<String> {
+    if !dest_build_dir.is_dir() || crate::mods::is_symlink_or_reparse_point(dest_build_dir) {
+        return Vec::new();
+    }
+    let mut sources: Vec<PathBuf> = Vec::new();
+    if let Some(prev) = prev_build_dir {
+        if prev != dest_build_dir && prev.is_dir() {
+            sources.push(prev.to_path_buf());
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(builds_root) {
+        let mut sibling_dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p == dest_build_dir
+                    || !p.is_dir()
+                    || crate::mods::is_symlink_or_reparse_point(&p)
+                {
+                    return None;
+                }
+                let mtime = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((mtime, p))
+            })
+            .collect();
+        sibling_dirs.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, dir) in sibling_dirs {
+            if !sources.iter().any(|s| s == &dir) {
+                sources.push(dir);
+            }
+        }
+    }
+
+    let mut copied = Vec::new();
+    for src_root in sources {
+        for sub in PRESERVED_COMPANION_DIRS {
+            let src_sub = src_root.join(sub);
+            if src_sub.is_dir() && !crate::mods::is_symlink_or_reparse_point(&src_sub) {
+                copy_dir_missing_files_safely(&src_sub, &dest_build_dir.join(sub), 4, &mut copied);
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(&src_root) {
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if !ft.is_file() || ft.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if is_preserved_loose_companion_dll(&name_str) {
+                    let dst_file = dest_build_dir.join(&name);
+                    if !dst_file.exists() && std::fs::copy(entry.path(), &dst_file).is_ok() {
+                        copied.push(dst_file.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+    copied
 }
 
 /// Ensures executable permissions (`0o755`) on Unix/Linux binaries so Wine / umu-run / Proton
@@ -4073,28 +4218,35 @@ mod tests {
         let stable = mk("v2026.12.05.01", false);
         let all = vec![alpha.clone(), stable.clone()];
 
-        // General public (`is_verified_tester = false`) sees ONLY stable releases
-        let public_visible = filter_releases_for_user(all.clone(), false);
+        // General public (`is_verified_tester = false`, `include_prereleases = false`) sees ONLY stable releases
+        let public_visible = filter_releases_for_user(all.clone(), false, false);
         assert_eq!(public_visible.len(), 1);
         assert_eq!(public_visible[0].tag_name, "v2026.12.05.01");
         assert!(!public_visible[0].prerelease);
 
+        // Opt-in pre-release channel (`include_prereleases = true`) sees both stable and RC/pre-releases
+        let optin_visible = filter_releases_for_user(all.clone(), false, true);
+        assert_eq!(optin_visible.len(), 2);
+
         // Verified tester sees both stable and pre-release builds
-        let tester_visible = filter_releases_for_user(all, true);
+        let tester_visible = filter_releases_for_user(all, true, false);
         assert_eq!(tester_visible.len(), 2);
         assert!(tester_visible.iter().any(|r| r.tag_name == "v2.0.0-alpha.1" && r.prerelease));
         assert!(tester_visible.iter().any(|r| r.tag_name == "v2026.12.05.01" && !r.prerelease));
 
-        // Backend install_release guard blocks prereleases without a non-empty tester_key
-        let err_none = check_release_install_allowed(&alpha, None).unwrap_err();
-        assert!(err_none.contains("verified tester key"));
-        assert!(check_release_install_allowed(&alpha, Some("   ")).is_err());
+        // Backend install_release guard blocks prereleases without tester_key OR opt-in flag
+        let err_none = check_release_install_allowed(&alpha, None, false).unwrap_err();
+        assert!(err_none.contains("Include Pre-Release / RC Builds"));
+        assert!(check_release_install_allowed(&alpha, Some("   "), false).is_err());
 
         // Stable releases are allowed for everyone
-        assert!(check_release_install_allowed(&stable, None).is_ok());
+        assert!(check_release_install_allowed(&stable, None, false).is_ok());
+
+        // Opt-in pre-release channel allows installing RC/pre-releases without a tester key
+        assert!(check_release_install_allowed(&alpha, None, true).is_ok());
 
         // Verified tester with non-empty key can install prereleases
-        assert!(check_release_install_allowed(&alpha, Some("mvi_t_validtester123")).is_ok());
+        assert!(check_release_install_allowed(&alpha, Some("mvi_t_validtester123"), false).is_ok());
     }
 
     #[test]
@@ -4554,5 +4706,62 @@ mod tests {
         {
             ensure_executable_permissions(&exe).unwrap();
         }
+    }
+
+    #[test]
+    fn preserves_xess_dlss_fsr_companion_dlls_across_build_updates_without_clobbering() {
+        let root = tempfile::tempdir().unwrap();
+        let builds_root = root.path().join("builds");
+        let old_dir = builds_root.join("v2.1.2");
+        let new_dir = builds_root.join("v2.2.0-rc.3");
+        std::fs::create_dir_all(old_dir.join("xess")).unwrap();
+        std::fs::create_dir_all(old_dir.join("dlss")).unwrap();
+        std::fs::create_dir_all(old_dir.join("fsr")).unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+
+        // Companion SDK files in old build
+        std::fs::write(old_dir.join("xess").join("libxess_fg.dll"), b"xess-fg-v3").unwrap();
+        std::fs::write(old_dir.join("xess").join("libxell.dll"), b"xell-v3").unwrap();
+        std::fs::write(old_dir.join("dlss").join("nvngx_dlss.dll"), b"dlss-old").unwrap();
+        std::fs::write(old_dir.join("fsr").join("amd_fidelityfx_dx12.dll"), b"fsr-old").unwrap();
+        std::fs::write(old_dir.join("libxess.dll"), b"loose-xess").unwrap();
+        // Files that must NEVER be copied across builds
+        std::fs::write(old_dir.join("MiniXS.exe"), b"old-exe").unwrap();
+        std::fs::write(old_dir.join("winmm.dll"), b"stray-proxy").unwrap();
+        std::fs::write(old_dir.join("d3d12.dll"), b"stray-d3d12").unwrap();
+
+        // New build already has its own MiniXS.exe and a newer dlss/nvngx_dlss.dll
+        std::fs::write(new_dir.join("MiniXS.exe"), b"new-exe").unwrap();
+        std::fs::create_dir_all(new_dir.join("dlss")).unwrap();
+        std::fs::write(new_dir.join("dlss").join("nvngx_dlss.dll"), b"dlss-new").unwrap();
+
+        let copied =
+            preserve_companion_dlls_between_builds(Some(&old_dir), &builds_root, &new_dir);
+        assert!(copied.len() >= 4, "expected companion DLLs copied: {copied:?}");
+        assert_eq!(
+            std::fs::read(new_dir.join("xess").join("libxess_fg.dll")).unwrap(),
+            b"xess-fg-v3"
+        );
+        assert_eq!(
+            std::fs::read(new_dir.join("xess").join("libxell.dll")).unwrap(),
+            b"xell-v3"
+        );
+        assert_eq!(
+            std::fs::read(new_dir.join("fsr").join("amd_fidelityfx_dx12.dll")).unwrap(),
+            b"fsr-old"
+        );
+        assert_eq!(
+            std::fs::read(new_dir.join("libxess.dll")).unwrap(),
+            b"loose-xess"
+        );
+        // Existing files in new_dir must NEVER be overwritten
+        assert_eq!(std::fs::read(new_dir.join("MiniXS.exe")).unwrap(), b"new-exe");
+        assert_eq!(
+            std::fs::read(new_dir.join("dlss").join("nvngx_dlss.dll")).unwrap(),
+            b"dlss-new"
+        );
+        // Stray proxies must NEVER be copied
+        assert!(!new_dir.join("winmm.dll").exists());
+        assert!(!new_dir.join("d3d12.dll").exists());
     }
 }

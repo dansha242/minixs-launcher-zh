@@ -1098,6 +1098,21 @@ pub fn run_preflight_full_inner(
         }
     }
 
+    // 2d. Ryzen X3D "Gaming Mode" / SMT Disabled warning (non-blocking — prevents 4-6 s submit stalls)
+    if let Some(x3d) = crate::hardware::detect_x3d_smt_disabled(&hw.cpu_name, hw.cpu_logical_cores) {
+        items.push(PreflightItem {
+            id: "x3d_smt_disabled".to_owned(),
+            label: "Ryzen X3D SMT / Gaming Mode".to_owned(),
+            status: CheckStatus::Warning,
+            summary: format!(
+                "{} has only {} logical threads (expected {}) — SMT appears disabled",
+                x3d.cpu_name, x3d.logical_cores, x3d.expected_threads
+            ),
+            detail: "Non-blocking warning: Motherboard BIOS \"X3D Gaming Mode\" / \"Turbo Game Mode\" disables SMT, which causes 4–6 second submit stalls in MiniXS. Re-enable SMT (and disable X3D Gaming Mode) in BIOS; on dual-CCD X3D CPUs use Settings -> CPU Core Placement (LARP_CORES=ccd0) instead.".to_owned(),
+            helper_action: None,
+        });
+    }
+
     // 3. D3D12 Agility SDK (Required on Windows 10 for v1.x; >= 1.620 REQUIRED and blocking on
     //    BOTH Windows 10 and Windows 11 for MiniXS v2.0 / `v2.*` / CalVer `>= v2026.12.06` / PE export >= 620;
     //    any installed Agility SDK < 1.620 on v1 builds is flagged with a yellow Update Recommended warning)

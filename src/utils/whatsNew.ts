@@ -187,8 +187,10 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Fixed Linux exit code 126 (Permission denied under umu/Proton): downloaded, built, and launched MiniXS binaries now automatically receive execute (0755) permissions on Linux, plus a new MiniXS Doctor MXS-105 rule for execute/noexec issues.",
-  "Added Display Mode selector (Windowed / Borderless Windowed / Fullscreen) for MiniXS v2.2.0+, HDR HUD Paper-White (nits) tuning, CPU Core Placement (CCD0 / All + background core offload for v2.1.3-rc.1+), and Wave64 LDS compatibility toggle — all wired into two-way F10 sync.",
-  "Added Portable Mode: place a portable.txt file next to the launcher executable (or pass --portable) to store config, builds, reports, and logs in portable-data/ beside the launcher instead of AppData.",
-  "Integrated community fixes: revealing exported report zips now works cleanly when user paths contain spaces, and 'Preload Shaders Before Launch' now chains straight into launching the game once preload finishes.",
+  "Fixed stuck 'long shader/pipeline caching' warning banner: pre-launch notices now automatically clear as soon as pipeline prewarm completes or the game enters the world (thanks MicroAcinonyx).",
+  "Added Manual VRAM Override (APU/iGPU fix, e.g. Radeon 780M reporting 2 GiB vs 16 GiB BIOS pool) alongside Manual Stream Budget (--stream-budget) under Advanced Graphics (thanks Ragarok & MicroAcinonyx).",
+  "Added Unified Global Data & Cache Root Directory and full Portable Mode routing (passing separate LARP_DATA_DIR and LARP_CACHE_DIR automatically while respecting explicit overrides — thanks laura & ItchyPeachy).",
+  "Preserved user-installed companion SDK DLLs (xess/, dlss/, fsr/, fidelityfx/, dittosr/) and user-tuned settings automatically across MiniXS build updates and switches (thanks wzwei56 & AGx3x2x1).",
+  "Added opt-in 'Include Pre-Release / RC Builds (Experimental)' channel toggle in Settings and Play so testers can pull builds like v2.2.0-rc.3 directly inside the launcher (thanks Dragozool).",
+  "Added MiniXS Doctor (MXS-204) & Setup warning for Ryzen X3D CPUs running with SMT disabled / motherboard 'X3D Gaming Mode' to prevent 4–6 s submit stalls (thanks AlexBrookss).",
 ];

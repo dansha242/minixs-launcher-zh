@@ -123,6 +123,11 @@ pub struct LaunchSettings {
     /// running 4K + HW RT On in `portwatch-lab-rt`). `None` = engine auto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_budget_mb: Option<u32>,
+    /// Optional manual VRAM override in GiB (`2..=64`, `None` = auto-detected GPU VRAM).
+    /// Useful for APU/iGPU setups (e.g. Radeon 780M reporting 2 GiB on Linux instead of
+    /// BIOS-allocated 16 GiB) so Auto-Tune, VRAM budget bars, and warnings use the real pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_override_gb: Option<u32>,
     /// Automatically captures a PresentMon CSV during PortWatch Lab preset launches (default `true` on Lab presets, `false` on normal play).
     pub auto_capture_presentmon: bool,
     /// GPU crash breadcrumb diagnostics: `"off"`, `"light"`, or `"full"`.
@@ -322,6 +327,7 @@ impl Default for LaunchSettings {
             auto_preload_first_run: true,
             preload_threads: "auto".to_owned(),
             stream_budget_mb: None,
+            vram_override_gb: None,
             auto_capture_presentmon: false,
             dred_mode: "off".to_owned(),
             log_level: "info".to_owned(),
@@ -475,6 +481,16 @@ pub struct LauncherConfig {
     /// and show a subtle info pill instead.
     #[serde(default)]
     pub hide_prerelease_warning: bool,
+    /// Opt-in experimental/testing channel: includes GitHub Pre-Release / RC builds (such as
+    /// `v2.2.0-rc.3`) in the build picker and update checks without requiring a tester key.
+    #[serde(default)]
+    pub include_prereleases: bool,
+    /// Optional unified global root directory for MiniXS persistent `data/` (saves), `cache/`
+    /// (shaders/pipelines), and `logs/`. When set (or when Portable Mode is active), automatically
+    /// passes `LARP_DATA_DIR=<root>/data` and `LARP_CACHE_DIR=<root>/cache` while keeping `cache`
+    /// separate from persistent `data` and respecting explicit per-profile or `extra_vars` overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_root_dir: Option<String>,
     /// Executable filename (e.g. `MiniXS.exe` or `MiniVI.exe`) for which the NVIDIA
     /// Shader Heap profile (`nv-profile --mb 1024|2048`) was successfully applied via UAC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -584,6 +600,8 @@ impl Default for LauncherConfig {
             tester_show_name_default: false,
             tester_application_id: None,
             hide_prerelease_warning: false,
+            include_prereleases: false,
+            data_root_dir: None,
             nv_shader_heap_applied_exe: None,
             nv_shader_heap_applied_mb: None,
             pre_lab_profile_id: None,
@@ -1830,15 +1848,42 @@ pub fn default_data_dir(runtime_home: &Path) -> PathBuf {
     runtime_home.join("data")
 }
 
-/// Resolves the active cache directory (`settings.cache_dir` or `%LOCALAPPDATA%\victory\cache`).
-pub fn resolve_cache_dir(runtime_home: &Path, settings: &LaunchSettings) -> PathBuf {
-    settings
+/// Resolves the unified global data/cache root when either a custom `data_root_dir` is
+/// configured in Settings OR Portable Mode (`portable.txt` / `--portable`) is active.
+/// Returns `None` in standard mode so `%LOCALAPPDATA%\victory` / `%LOCALAPPDATA%\larp` are used.
+pub fn resolve_global_data_root(cfg_data_root: Option<&str>) -> Option<PathBuf> {
+    if let Some(custom) = cfg_data_root.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(custom));
+    }
+    if is_portable_mode() {
+        return Some(launcher_data_dir());
+    }
+    None
+}
+
+/// Resolves the active cache directory (`settings.cache_dir` > `<global_root>/cache` > default).
+pub fn resolve_cache_dir_with_root(
+    runtime_home: &Path,
+    settings: &LaunchSettings,
+    global_root: Option<&Path>,
+) -> PathBuf {
+    if let Some(custom) = settings
         .cache_dir
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_cache_dir(runtime_home))
+    {
+        return PathBuf::from(custom);
+    }
+    if let Some(root) = global_root {
+        return root.join("cache");
+    }
+    default_cache_dir(runtime_home)
+}
+
+/// Resolves the active cache directory (`settings.cache_dir` or `%LOCALAPPDATA%\victory\cache`).
+pub fn resolve_cache_dir(runtime_home: &Path, settings: &LaunchSettings) -> PathBuf {
+    resolve_cache_dir_with_root(runtime_home, settings, None)
 }
 
 /// Resolves all candidate shader/pipeline cache directories to inspect when determining cache warmth:
@@ -2083,15 +2128,66 @@ pub fn is_shader_cache_cold(runtime_home: &Path, settings: &LaunchSettings) -> b
     is_shader_cache_cold_for_build(runtime_home, settings, None, &[])
 }
 
-/// Resolves the active saves/data directory (`settings.data_dir` or `%LOCALAPPDATA%\victory\data`).
-pub fn resolve_data_dir(runtime_home: &Path, settings: &LaunchSettings) -> PathBuf {
-    settings
+/// Resolves the active saves/data directory (`settings.data_dir` > `<global_root>/data` > default).
+pub fn resolve_data_dir_with_root(
+    runtime_home: &Path,
+    settings: &LaunchSettings,
+    global_root: Option<&Path>,
+) -> PathBuf {
+    if let Some(custom) = settings
         .data_dir
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_data_dir(runtime_home))
+    {
+        return PathBuf::from(custom);
+    }
+    if let Some(root) = global_root {
+        return root.join("data");
+    }
+    default_data_dir(runtime_home)
+}
+
+/// Resolves the active saves/data directory (`settings.data_dir` or `%LOCALAPPDATA%\victory\data`).
+pub fn resolve_data_dir(runtime_home: &Path, settings: &LaunchSettings) -> PathBuf {
+    resolve_data_dir_with_root(runtime_home, settings, None)
+}
+
+/// Builds environment variables for cache/save folder routing (`VICTORY_CACHE_DIR` / `LARP_CACHE_DIR`,
+/// `VICTORY_DATA_DIR` / `LARP_DATA_DIR`), honoring an optional unified `global_root` (custom global
+/// Data & Cache Root or Portable Mode) while keeping `cache` separate from persistent `data` and
+/// respecting explicit per-profile paths and user `extra_vars`.
+pub fn build_storage_env_with_root(
+    runtime_home: &Path,
+    settings: &LaunchSettings,
+    global_root: Option<&Path>,
+) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    let data_dir = resolve_data_dir_with_root(runtime_home, settings, global_root);
+    let data_str = data_dir.to_string_lossy().into_owned();
+    if !has_extra_var_key(settings, "VICTORY_DATA_DIR") {
+        env.push(("VICTORY_DATA_DIR".to_owned(), data_str.clone()));
+    }
+    if !has_extra_var_key(settings, "LARP_DATA_DIR") {
+        env.push(("LARP_DATA_DIR".to_owned(), data_str));
+    }
+    let explicit_cache = settings
+        .cache_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let effective_cache = explicit_cache.or_else(|| global_root.map(|r| r.join("cache")));
+    if let Some(cache) = effective_cache {
+        let cache_str = cache.to_string_lossy().into_owned();
+        if !has_extra_var_key(settings, "VICTORY_CACHE_DIR") {
+            env.push(("VICTORY_CACHE_DIR".to_owned(), cache_str.clone()));
+        }
+        if !has_extra_var_key(settings, "LARP_CACHE_DIR") {
+            env.push(("LARP_CACHE_DIR".to_owned(), cache_str));
+        }
+    }
+    env
 }
 
 /// Builds environment variables for cache/save folder routing (`VICTORY_CACHE_DIR` / `LARP_CACHE_DIR`,
@@ -2099,21 +2195,7 @@ pub fn resolve_data_dir(runtime_home: &Path, settings: &LaunchSettings) -> PathB
 /// Always sets both `VICTORY_DATA_DIR` and `LARP_DATA_DIR` to the resolved saves folder (defaulting
 /// to `%LOCALAPPDATA%\victory\data`) so saves work seamlessly across MiniVI v1 and v2.0.
 pub fn build_storage_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
-    let mut env = Vec::new();
-    let data_dir = resolve_data_dir(runtime_home, settings);
-    let data_str = data_dir.to_string_lossy().into_owned();
-    env.push(("VICTORY_DATA_DIR".to_owned(), data_str.clone()));
-    env.push(("LARP_DATA_DIR".to_owned(), data_str));
-    if let Some(cache) = settings
-        .cache_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        env.push(("VICTORY_CACHE_DIR".to_owned(), cache.to_owned()));
-        env.push(("LARP_CACHE_DIR".to_owned(), cache.to_owned()));
-    }
-    env
+    build_storage_env_with_root(runtime_home, settings, None)
 }
 
 /// Exit code `MiniVI.exe` returns when it needs a silent launcher-managed restart after
@@ -2140,9 +2222,19 @@ pub struct F10SettingsSyncedPayload {
     pub active_profile_id: String,
 }
 
+/// Resolves the host path of `f10-sync.json` inside the active data directory (honoring an
+/// optional unified `global_root`).
+pub fn f10_sync_file_path_with_root(
+    runtime_home: &Path,
+    settings: &LaunchSettings,
+    global_root: Option<&Path>,
+) -> PathBuf {
+    resolve_data_dir_with_root(runtime_home, settings, global_root).join(F10_SYNC_FILENAME)
+}
+
 /// Resolves the host path of `f10-sync.json` inside the active data directory.
 pub fn f10_sync_file_path(runtime_home: &Path, settings: &LaunchSettings) -> PathBuf {
-    resolve_data_dir(runtime_home, settings).join(F10_SYNC_FILENAME)
+    f10_sync_file_path_with_root(runtime_home, settings, None)
 }
 
 /// Returns `true` if the user explicitly set `LARP_LAUNCHER_SYNC=0` in enabled `extra_vars`.
@@ -2641,19 +2733,21 @@ pub fn consume_f10_sync_file(
     }))
 }
 
-/// Builds environment variables for launching `MiniVI.exe` during Play:
-/// includes storage routing (`VICTORY_DATA_DIR`, optional `VICTORY_CACHE_DIR`), F10 two-way sync
-/// (`LARP_LAUNCHER_SYNC=1`, `LARP_F10_SYNC_PATH`), plus `VICTORY_NO_CONSOLE=1` and
-/// `VICTORY_RESTART_EXIT_CODE=75` for silent first-launch restarts.
-pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
-    let mut env = build_storage_env(runtime_home, settings);
+/// Builds environment variables for launching `MiniVI.exe` during Play, honoring an optional
+/// unified `global_root` (custom Data & Cache Root or Portable Mode).
+pub fn build_play_env_with_root(
+    runtime_home: &Path,
+    settings: &LaunchSettings,
+    global_root: Option<&Path>,
+) -> Vec<(String, String)> {
+    let mut env = build_storage_env_with_root(runtime_home, settings, global_root);
     let shots_dir = crate::screenshots::screenshots_dir(runtime_home);
     env.push((
         "LARP_SCREENSHOT_DIR".to_owned(),
         shots_dir.to_string_lossy().into_owned(),
     ));
     if !has_explicit_launcher_sync_disabled(settings) {
-        let sync_path = f10_sync_file_path(runtime_home, settings);
+        let sync_path = f10_sync_file_path_with_root(runtime_home, settings, global_root);
         env.push(("LARP_LAUNCHER_SYNC".to_owned(), "1".to_owned()));
         env.push((
             "LARP_F10_SYNC_PATH".to_owned(),
@@ -2670,6 +2764,14 @@ pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(St
         env.push(("LARP_PRELOAD_THREADS".to_owned(), preload_threads.to_owned()));
     }
     env
+}
+
+/// Builds environment variables for launching `MiniVI.exe` during Play:
+/// includes storage routing (`VICTORY_DATA_DIR`, optional `VICTORY_CACHE_DIR`), F10 two-way sync
+/// (`LARP_LAUNCHER_SYNC=1`, `LARP_F10_SYNC_PATH`), plus `VICTORY_NO_CONSOLE=1` and
+/// `VICTORY_RESTART_EXIT_CODE=75` for silent first-launch restarts.
+pub fn build_play_env(runtime_home: &Path, settings: &LaunchSettings) -> Vec<(String, String)> {
+    build_play_env_with_root(runtime_home, settings, None)
 }
 
 fn inspect_folder_activity(root: &Path, depth: u8) -> (u64, usize) {
@@ -3555,6 +3657,7 @@ pub fn build_portwatch_lab_isolated_settings(
     // Preserve safe non-benchmark UX preferences.
     locked.fullscreen = current.fullscreen;
     locked.display_mode = current.display_mode.clone();
+    locked.vram_override_gb = current.vram_override_gb;
     locked.mouse_keyboard = current.mouse_keyboard;
     locked.gamepad_hide_cursor = current.gamepad_hide_cursor;
     locked.gpu_adapter = current.gpu_adapter.clone();
@@ -6631,5 +6734,50 @@ mod tests {
         );
         assert!(!env_portable);
         assert_eq!(env_path, custom_override);
+    }
+
+    #[test]
+    fn unified_global_data_root_routes_separate_data_and_cache_and_respects_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_home = dir.path().join("victory");
+        let unified_root = dir.path().join("MiniXS-Root");
+        let mut s = LaunchSettings::default();
+
+        // Unified root routes LARP_DATA_DIR=<root>/data and LARP_CACHE_DIR=<root>/cache cleanly
+        let env = build_play_env_with_root(&runtime_home, &s, Some(&unified_root));
+        let find = |k: &str| {
+            env.iter()
+                .find(|(ek, _)| ek == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(
+            find("LARP_DATA_DIR").as_deref(),
+            Some(unified_root.join("data").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            find("LARP_CACHE_DIR").as_deref(),
+            Some(unified_root.join("cache").to_string_lossy().as_ref())
+        );
+        assert_ne!(find("LARP_DATA_DIR"), find("LARP_CACHE_DIR"));
+        assert_eq!(
+            find("LARP_F10_SYNC_PATH").as_deref(),
+            Some(
+                unified_root
+                    .join("data")
+                    .join(F10_SYNC_FILENAME)
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        // Explicit extra_vars override takes precedence over unified root
+        s.extra_vars.push(EnvOverride {
+            key: "LARP_CACHE_DIR".to_owned(),
+            value: r"D:\CustomCache".to_owned(),
+            enabled: true,
+        });
+        let env_ov = build_storage_env_with_root(&runtime_home, &s, Some(&unified_root));
+        assert!(!env_ov.iter().any(|(k, _)| k == "LARP_CACHE_DIR"));
+        assert!(env_ov.iter().any(|(k, _)| k == "LARP_DATA_DIR"));
     }
 }

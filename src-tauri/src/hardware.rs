@@ -120,6 +120,83 @@ pub struct HardwareRecommendation {
     pub notes: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct X3dSmtWarning {
+    pub cpu_name: String,
+    pub logical_cores: usize,
+    pub expected_threads: usize,
+}
+
+/// Detects an AMD Ryzen X3D processor running with a suspiciously low logical thread count
+/// (commonly caused by disabling SMT or enabling motherboard "X3D Gaming Mode" / "Turbo Game Mode"),
+/// which causes 4-6 s submit stalls in MiniXS.
+pub fn detect_x3d_smt_disabled(cpu_name: &str, logical_cores: usize) -> Option<X3dSmtWarning> {
+    if logical_cores == 0 {
+        return None;
+    }
+    let upper = cpu_name.trim().to_ascii_uppercase();
+    if !upper.contains("X3D") {
+        return None;
+    }
+    // Match specific Ryzen X3D SKUs to their real SMT-enabled thread counts:
+    // - 16C/32T: 7950X3D, 9950X3D, 7945HX3D, 9955HX3D (<= 16 means SMT off or CCD1+SMT Gaming Mode = 8)
+    // - 12C/24T: 7900X3D, 9900X3D (<= 12 means SMT off or Gaming Mode = 6)
+    // - 8C/16T:  5700X3D, 5800X3D, 7800X3D, 9800X3D, 9850X3D (<= 8 means SMT off / Gaming Mode = 8)
+    // - 6C/12T:  5600X3D, 7600X3D (<= 6 means SMT off)
+    let (threshold, expected) = if upper.contains("7950X3D")
+        || upper.contains("9950X3D")
+        || upper.contains("7945HX3D")
+        || upper.contains("9955HX3D")
+    {
+        (16, 32)
+    } else if upper.contains("7900X3D") || upper.contains("9900X3D") {
+        (12, 24)
+    } else if upper.contains("5600X3D") || upper.contains("7600X3D") {
+        (6, 12)
+    } else {
+        (8, 16)
+    };
+
+    if logical_cores <= threshold {
+        Some(X3dSmtWarning {
+            cpu_name: cpu_name.trim().to_owned(),
+            logical_cores,
+            expected_threads: expected,
+        })
+    } else {
+        None
+    }
+}
+
+/// Returns a clone of `hw` with the active GPU's VRAM overridden to `vram_override_gb` (clamped
+/// `2..=64` GiB) when the user explicitly sets a manual VRAM override (useful for APUs/iGPUs like
+/// Radeon 780M reporting 2 GiB on Linux instead of BIOS-allocated 16 GiB).
+pub fn effective_hardware_with_vram_override(
+    hw: &HardwareInfo,
+    vram_override_gb: Option<u32>,
+) -> HardwareInfo {
+    let Some(gb) = vram_override_gb.filter(|&v| v > 0) else {
+        return hw.clone();
+    };
+    let clamped_gb = gb.clamp(2, 64) as u64;
+    let override_mb = clamped_gb * 1024;
+    let mut next = hw.clone();
+    next.gpu.vram_mb = override_mb;
+    next.gpu.vram_gb_label = format_gb_label(override_mb);
+    next.gpu.vram_tier = VramTier::from_vram_mb(override_mb);
+    for g in &mut next.all_gpus {
+        if g.name == next.gpu.name
+            && g.vendor_id == next.gpu.vendor_id
+            && g.device_id == next.gpu.device_id
+        {
+            g.vram_mb = override_mb;
+            g.vram_gb_label = next.gpu.vram_gb_label.clone();
+            g.vram_tier = next.gpu.vram_tier;
+        }
+    }
+    next
+}
+
 /// Formats VRAM in MiB cleanly as a rounded GB string (e.g. 7949 MiB -> "8 GB", 16303 MiB -> "16 GB").
 pub fn format_gb_label(mb: u64) -> String {
     if mb == 0 {
@@ -1551,5 +1628,41 @@ mod tests {
         assert_eq!(rec_amd6.settings.upscaler, "fsr");
         assert_eq!(rec_amd6.settings.series_s_res, "900");
         assert!(!rec_amd6.notes.join(" ").contains("Series S at 720p"));
+    }
+
+    #[test]
+    fn detects_ryzen_x3d_gaming_mode_smt_disabled_without_false_positives() {
+        // 9800X3D / 7800X3D with SMT disabled (8 logical threads instead of 16) -> warn
+        let w_9800 = detect_x3d_smt_disabled("AMD Ryzen 7 9800X3D 8-Core Processor", 8)
+            .expect("9800X3D at 8 threads must warn");
+        assert_eq!(w_9800.expected_threads, 16);
+        assert!(detect_x3d_smt_disabled("AMD Ryzen 7 9800X3D 8-Core Processor", 16).is_none());
+
+        // 7950X3D with X3D Gaming Mode (8 threads) or SMT off (16 threads) -> warn; 32 -> ok
+        let w_7950 = detect_x3d_smt_disabled("AMD Ryzen 9 7950X3D 16-Core Processor", 8)
+            .expect("7950X3D at 8 threads must warn");
+        assert_eq!(w_7950.expected_threads, 32);
+        assert!(detect_x3d_smt_disabled("AMD Ryzen 9 7950X3D 16-Core Processor", 16).is_some());
+        assert!(detect_x3d_smt_disabled("AMD Ryzen 9 7950X3D 16-Core Processor", 32).is_none());
+
+        // 7600X3D (6C/12T): 6 threads -> warn, 12 -> ok
+        assert!(detect_x3d_smt_disabled("AMD Ryzen 5 7600X3D", 6).is_some());
+        assert!(detect_x3d_smt_disabled("AMD Ryzen 5 7600X3D", 12).is_none());
+
+        // Non-X3D 8-core CPUs must NEVER false-positive
+        assert!(detect_x3d_smt_disabled("Intel Core i7-9700K", 8).is_none());
+        assert!(detect_x3d_smt_disabled("AMD Ryzen 7 7700X", 8).is_none());
+    }
+
+    #[test]
+    fn manual_vram_override_reclassifies_apu_for_auto_tune() {
+        // Radeon 780M APU reporting 2 GiB on Linux, overridden to 16 GiB BIOS-allocated VRAM
+        let apu = fake_hw("AMD Radeon 780M Graphics", 0x1002, 2048, 26100);
+        assert_eq!(apu.gpu.vram_tier, VramTier::Low8Gb);
+
+        let overridden = effective_hardware_with_vram_override(&apu, Some(16));
+        assert_eq!(overridden.gpu.vram_mb, 16384);
+        assert_eq!(overridden.gpu.vram_gb_label, "16 GB");
+        assert_eq!(overridden.gpu.vram_tier, VramTier::High16GbPlus);
     }
 }

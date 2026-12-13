@@ -1,26 +1,11 @@
 import { useEffect, useState } from "react";
 
-import type { PreloadProgressPayload, ProcessLogLine } from "../types/launcher";
-
-const SHADER_WORK_LOG_RE =
-  /\b(?:compil(?:ing|ed)|preload(?:ing|er)?|warm(?:ing|up)|shaders?|pipelines?|pso\b|dxil|warm-manifest|translating\s+shaders)\b/i;
-
-/**
- * Returns true when recent live session log lines indicate shader or pipeline
- * compilation / warmup activity (so Play tab & Task Output can display the
- * high-visibility wait notice).
- */
-export function isShaderWorkActiveInLogs(logs: ProcessLogLine[] | undefined): boolean {
-  if (!logs || logs.length === 0) return false;
-  const start = Math.max(0, logs.length - 80);
-  for (let i = logs.length - 1; i >= start; i -= 1) {
-    const text = logs[i]?.text;
-    if (text && SHADER_WORK_LOG_RE.test(text)) {
-      return true;
-    }
-  }
-  return false;
-}
+import type { PreloadProgressPayload } from "../types/launcher";
+export {
+  evaluateShaderWorkInLogs,
+  hasShaderPrewarmFinishedOrEnteredWorld,
+  isShaderWorkActiveInLogs,
+} from "../utils/shaderStatus";
 
 export function ShaderCompileWaitNotice({ compact = false }: { compact?: boolean }) {
   return (

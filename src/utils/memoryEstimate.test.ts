@@ -337,3 +337,29 @@ test("resolveSelectedGpu follows gpu_adapter name or index over hybrid iGPU prim
   assert.equal(resolveSelectedGpu(hybrid, "RTX 3060").supports_dxr11, true);
   assert.equal(resolveSelectedGpu(hybrid, "RTX 3060").supports_mesh_shaders, true);
 });
+
+test("Manual VRAM override fixes Linux APU reporting 2 GiB instead of 16 GiB BIOS pool", () => {
+  const apu2gb = makeHardware(2, 32);
+  const autoEst = estimateMemoryBudget({
+    settings: makeSettings({ console_profile: "series-x", resolution: "1440" }),
+    hardware: apu2gb,
+    isWindows: false,
+  });
+  assert.equal(autoEst.isVramOverridden, false);
+  assert.equal(autoEst.vramSeverity, "err");
+  assert.equal(autoEst.showSub10GbGuidance, true);
+
+  const overrideEst = estimateMemoryBudget({
+    settings: makeSettings({
+      console_profile: "series-x",
+      resolution: "1440",
+      vram_override_gb: 16,
+    }),
+    hardware: apu2gb,
+    isWindows: false,
+  });
+  assert.equal(overrideEst.isVramOverridden, true);
+  assert.equal(overrideEst.physicalVramGb, 16);
+  assert.equal(overrideEst.vramSeverity, "ok");
+  assert.equal(overrideEst.showSub10GbGuidance, false);
+});

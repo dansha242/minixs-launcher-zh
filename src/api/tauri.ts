@@ -293,6 +293,10 @@ export const api = {
     invoke<LauncherConfig>("set_tester_show_name_default", { showName }),
   setHidePrereleaseWarning: (hide: boolean) =>
     invoke<LauncherConfig>("set_hide_prerelease_warning", { hide }),
+  setIncludePrereleases: (enabled: boolean) =>
+    invoke<LauncherConfig>("set_include_prereleases", { enabled }),
+  setDataRootDir: (dataRootDir: string | null) =>
+    invoke<ConfigAndPreflight>("set_data_root_dir", { dataRootDir }),
   updateTesterName: (name: string) =>
     invoke<LauncherConfig>("update_tester_name", { name }),
   submitTesterApplication: (input: TesterApplicationInput) =>

@@ -46,6 +46,13 @@ interface SettingsViewProps {
   onToggleAutoUpdateLauncher: (enabled: boolean) => void;
   hidePrereleaseWarning: boolean;
   onToggleHidePrereleaseWarning: (hide: boolean) => void;
+  includePrereleases?: boolean;
+  onToggleIncludePrereleases?: (enabled: boolean) => void;
+  dataRootDir?: string | null;
+  portableMode?: boolean;
+  launcherDataDir?: string | null;
+  onPickDataRootDir?: () => void;
+  onClearDataRootDir?: () => void;
   autoSendReports: boolean;
   reportEndpointUrl: string | null;
   onUpdateReportPreferences: (autoSend: boolean, endpointUrl: string | null) => void;
@@ -289,6 +296,13 @@ export function SettingsView({
   onToggleAutoUpdateLauncher,
   hidePrereleaseWarning,
   onToggleHidePrereleaseWarning,
+  includePrereleases = false,
+  onToggleIncludePrereleases,
+  dataRootDir = null,
+  portableMode = false,
+  launcherDataDir = null,
+  onPickDataRootDir,
+  onClearDataRootDir,
   autoSendReports,
   reportEndpointUrl,
   onUpdateReportPreferences,
@@ -497,7 +511,9 @@ export function SettingsView({
     (effectiveDlssFgBackend !== "auto" ? 1 : 0) +
     (effectiveFsrVersion !== "auto" ? 1 : 0) +
     (effectiveFsrFgVersion !== "auto" ? 1 : 0) +
-    (!reflexSleepEnabled ? 1 : 0);
+    (!reflexSleepEnabled ? 1 : 0) +
+    (settings.vram_override_gb != null && settings.vram_override_gb > 0 ? 1 : 0) +
+    (settings.stream_budget_mb != null && settings.stream_budget_mb > 0 ? 1 : 0);
 
   const isPortWatchLab =
     activeProfileId === "portwatch-lab" || activeProfileId === "portwatch-lab-rt";
@@ -2012,6 +2028,92 @@ export function SettingsView({
                     </label>
                   </div>
 
+                  {/* Manual VRAM Override (APU / iGPU fix, e.g. Radeon 780M reporting 2 GiB on Linux) */}
+                  <div className="flat-row">
+                    <div className="flat-row-main">
+                      <span className="flat-row-title">Manual VRAM Override (APU / iGPU)</span>
+                      <span className="flat-row-sub">
+                        Auto by default ({hardware.gpu.name}:{" "}
+                        <span className="mono">{hardware.gpu.vram_gb_label}</span> detected). Override
+                        if an APU/iGPU reports less VRAM than allocated in BIOS (e.g. 2 GiB vs 16 GiB)
+                        so Auto-Tune, VRAM bars, and warnings reflect your real pool.
+                      </span>
+                    </div>
+                    <select
+                      aria-label="Manual VRAM override in GB"
+                      className="select mono"
+                      value={settings.vram_override_gb != null ? String(settings.vram_override_gb) : "auto"}
+                      onChange={(e) =>
+                        patch({
+                          vram_override_gb:
+                            e.target.value === "auto"
+                              ? null
+                              : Number.parseInt(e.target.value, 10),
+                        })
+                      }
+                    >
+                      <option value="auto">Auto ({hardware.gpu.vram_gb_label})</option>
+                      {[4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64].map((gb) => (
+                        <option key={gb} value={String(gb)}>
+                          {gb} GB (Manual)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Manual Stream Budget Override (`--stream-budget <MB>`) */}
+                  {isV2Build && (
+                    <div className="flat-row">
+                      <div className="flat-row-main">
+                        <span className="flat-row-title">
+                          Manual Stream Budget Override (<span className="mono">--stream-budget</span>)
+                        </span>
+                        <span className="flat-row-sub">
+                          {settings.stream_budget_mb
+                            ? `Manual override (--stream-budget ${settings.stream_budget_mb}). Click Auto to let MiniXS v2.1+ DXGI Smart Memory manage VRAM dynamically.`
+                            : "Auto (Recommended) — lets MiniXS v2.1+ DXGI Auto Stream Budget tune VRAM dynamically, or enter an explicit MiB cap for APU/custom tuning."}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className={!settings.stream_budget_mb ? "btn btn-primary" : "btn"}
+                          style={{ height: 30, padding: "0 11px", fontSize: 12 }}
+                          onClick={() => patch({ stream_budget_mb: null })}
+                        >
+                          Auto
+                        </button>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                          <input
+                            type="number"
+                            className="input mono"
+                            style={{ width: 90, textAlign: "right" }}
+                            min={512}
+                            max={16384}
+                            step={100}
+                            placeholder="Auto"
+                            aria-label="Manual stream budget in MB"
+                            value={settings.stream_budget_mb ?? ""}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              if (!raw) {
+                                patch({ stream_budget_mb: null });
+                                return;
+                              }
+                              const parsed = Number.parseInt(raw, 10);
+                              if (Number.isFinite(parsed) && parsed > 0) {
+                                patch({ stream_budget_mb: Math.min(16384, parsed) });
+                              }
+                            }}
+                          />
+                          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                            MB
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Camera Field of View Overrides (MiniXS v2.1.2-rc.7+, live-editable in F10) */}
                   {(
                     [
@@ -2183,6 +2285,43 @@ export function SettingsView({
                 <span>Manage Saves</span>
                 <ArrowRight size={13} />
               </button>
+            </div>
+          )}
+
+          {onPickDataRootDir && (
+            <div className="flat-row" style={{ alignItems: "flex-start" }}>
+              <div className="flat-row-main">
+                <span
+                  className="flat-row-title"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
+                >
+                  <span>Unified Data &amp; Cache Root Directory</span>
+                  {portableMode && <span className="muted-pill">Portable Mode Active</span>}
+                </span>
+                <span className="flat-row-sub">
+                  Optional single folder to centralize persistent saves (<span className="mono">data\</span>),
+                  shader/pipeline cache (<span className="mono">cache\</span>), and logs (<span className="mono">logs\</span>)
+                  via <span className="mono">LARP_DATA_DIR</span> &amp; <span className="mono">LARP_CACHE_DIR</span>{" "}
+                  (keeps cache separate from saves; per-profile overrides and explicit env vars still take priority).
+                </span>
+                <span className="flat-row-sub mono" style={{ marginTop: 2 }}>
+                  {dataRootDir
+                    ? `${dataRootDir} (custom unified root)`
+                    : portableMode && launcherDataDir
+                    ? `${launcherDataDir} (Portable Mode — portable.txt / --portable)`
+                    : "System default (%LOCALAPPDATA%\\larp & %LOCALAPPDATA%\\victory)"}
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0, flexWrap: "wrap" }}>
+                <button type="button" className="btn" onClick={onPickDataRootDir}>
+                  Choose Root
+                </button>
+                {dataRootDir && onClearDataRootDir && (
+                  <button type="button" className="btn" onClick={onClearDataRootDir}>
+                    Reset
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -2536,6 +2675,33 @@ export function SettingsView({
               <span className="switch-track"><span className="switch-thumb" /></span>
             </label>
           </div>
+
+          {onToggleIncludePrereleases && (
+            <div className="flat-row">
+              <div className="flat-row-main">
+                <span
+                  className="flat-row-title"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
+                >
+                  <span>Include Pre-Release / RC Builds</span>
+                  <span className="muted-pill">Experimental / Testing</span>
+                </span>
+                <span className="flat-row-sub">
+                  Opt-in testing channel. Shows MiniXS release candidates and preview builds (e.g.{" "}
+                  <span className="mono">v2.2.0-rc.3</span>) directly in the Updates &amp; Builds
+                  picker. Stable builds remain recommended for everyday play.
+                </span>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={includePrereleases}
+                  onChange={(e) => onToggleIncludePrereleases(e.target.checked)}
+                />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+          )}
 
           {dismissedBannersCount > 0 && onResetDismissedBanners && (
             <div className="flat-row">

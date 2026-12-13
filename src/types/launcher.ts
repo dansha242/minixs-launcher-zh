@@ -77,6 +77,7 @@ export interface LaunchSettings {
   auto_preload_first_run: boolean;
   preload_threads?: "auto" | "low" | "medium" | "high" | "max" | string;
   stream_budget_mb?: number | null;
+  vram_override_gb?: number | null;
   auto_capture_presentmon: boolean;
   dred_mode: "off" | "light" | "full" | string;
   log_level: "info" | "debug" | "trace" | string;
@@ -221,6 +222,8 @@ export interface LauncherConfig {
   tester_show_name_default?: boolean;
   tester_application_id?: number | null;
   hide_prerelease_warning?: boolean;
+  include_prereleases?: boolean;
+  data_root_dir?: string | null;
   nv_shader_heap_applied_exe?: string | null;
   nv_shader_heap_applied_mb?: number | null;
   share_pipeline_hashes?: boolean | null;

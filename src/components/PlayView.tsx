@@ -26,6 +26,7 @@ import { MemoryBudgetBar } from "./MemoryBudgetBar";
 import {
   PreloadProgressBar,
   ShaderCompileWaitNotice,
+  hasShaderPrewarmFinishedOrEnteredWorld,
   isShaderWorkActiveInLogs,
 } from "./PreloadProgressBar";
 import { resolveSelectedGpu } from "../utils/memoryEstimate";
@@ -118,6 +119,7 @@ interface PlayViewProps {
   isVerifiedTester: boolean;
   onApplyForTester: () => void;
   onSetHidePrereleaseWarning?: (hide: boolean) => void;
+  onSetIncludePrereleases?: (enabled: boolean) => void;
   onAutoTuneForPc?: () => void;
   autoTuning?: boolean;
   onCheckSelfUpdate?: () => void;
@@ -287,6 +289,7 @@ export function PlayView({
   isVerifiedTester,
   onApplyForTester: _onApplyForTester,
   onSetHidePrereleaseWarning,
+  onSetIncludePrereleases,
   onAutoTuneForPc,
   autoTuning = false,
   onCheckSelfUpdate,
@@ -356,6 +359,8 @@ export function PlayView({
 
   const lowCommitWarning =
     preflight.items.find((i) => i.id === "windows_commit" && i.status === "warning") ?? null;
+  const x3dSmtWarning =
+    preflight.items.find((i) => i.id === "x3d_smt_disabled" && i.status === "warning") ?? null;
   const nvShaderHeapWarning =
     preflight.items.find((i) => i.id === "nv_shader_heap" && i.status === "warning") ?? null;
 
@@ -364,15 +369,32 @@ export function PlayView({
     processStatus.phase === "preloading" ||
     processStatus.phase === "helper_running";
   const isGameRunning = processStatus.phase === "running";
+  const shaderPrewarmDone = hasShaderPrewarmFinishedOrEnteredWorld(sessionLogs);
   const showLiveShaderWait =
     !preloadProgress?.active &&
+    !shaderPrewarmDone &&
     (processStatus.phase === "running" || processStatus.phase === "preloading") &&
     isShaderWorkActiveInLogs(sessionLogs);
 
   const activeBuild = config.builds.find((b) => b.id === config.active_build_id) ?? null;
   const activeBuildVersion = activeBuild?.version?.trim() || null;
+
+  // Automatically dismiss the cold-launch shader wait notice once pipeline prewarm completes
+  // or the game enters the rendered world so users aren't left thinking they still need to wait.
+  useEffect(() => {
+    if (
+      shaderPrewarmDone &&
+      activeBuildVersion &&
+      config.last_warmed_minivi_version !== activeBuildVersion
+    ) {
+      setDismissedColdNoticeFor(activeBuildVersion);
+      onDismissColdLaunchNotice(activeBuildVersion);
+    }
+  }, [shaderPrewarmDone, activeBuildVersion, config.last_warmed_minivi_version]);
+
   const showColdLaunchNotice =
     Boolean(activeBuildVersion) &&
+    !shaderPrewarmDone &&
     config.last_warmed_minivi_version !== activeBuildVersion &&
     dismissedColdNoticeFor !== activeBuildVersion;
 
@@ -386,11 +408,13 @@ export function PlayView({
     return r;
   });
 
-  // General public ONLY sees stable (!prerelease) releases; verified testers see both stable
-  // and tester pre-releases while `recommendedRelease` always stays anchored to stable.
+  const includePrereleases = Boolean(config.include_prereleases);
+  // Default: stable (!prerelease) releases only. Opt-in Pre-Release / RC channel or verified
+  // testers see both stable and RC/pre-release builds (e.g. v2.2.0-rc.3).
   const effectiveReleases = filterVisibleMiniViReleases(
     allReleasesWithAdvisories,
-    isVerifiedTester
+    isVerifiedTester,
+    includePrereleases
   );
 
   useEffect(() => {
@@ -450,7 +474,8 @@ export function PlayView({
   const miniViUpdateRelease = findNewerStableMiniViRelease(
     effectiveReleases,
     activeBuild,
-    advisories
+    advisories,
+    includePrereleases
   );
   const installedMiniViUpdateBuild =
     miniViUpdateRelease != null
@@ -1194,6 +1219,38 @@ export function PlayView({
               onClick={() => onDismissBanner("builtin:windows-commit-warn")}
               title="Dismiss warning"
               aria-label="Dismiss virtual memory warning"
+            >
+              <X size={13} />
+            </button>
+          </section>
+        </div>
+      )}
+
+      {x3dSmtWarning && !isBannerDismissed("builtin:x3d-smt-warn") && (
+        <div className="commit-warn-wrap">
+          <section
+            className="commit-warn-banner"
+            role="status"
+            aria-label="Ryzen X3D SMT disabled warning"
+          >
+            <AlertTriangle size={15} strokeWidth={1.85} className="commit-warn-icon" />
+            <div className="commit-warn-body">
+              <strong>{x3dSmtWarning.label}:</strong> {x3dSmtWarning.detail}
+            </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => onNavigate("setup")}
+              style={{ flexShrink: 0 }}
+            >
+              View Setup
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => onDismissBanner("builtin:x3d-smt-warn")}
+              title="Dismiss warning"
+              aria-label="Dismiss Ryzen X3D SMT warning"
             >
               <X size={13} />
             </button>
@@ -2500,6 +2557,27 @@ export function PlayView({
                       {checkingSelfUpdate ? "Checking..." : "Check Launcher Update"}
                     </button>
                   ) : null}
+                  {onSetIncludePrereleases && (
+                    <label
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                        fontSize: 11.5,
+                        color: "var(--text-secondary)",
+                        cursor: "pointer",
+                        marginLeft: 4,
+                      }}
+                      title="Opt-in experimental/testing channel: show Pre-Release / RC builds (e.g. v2.2.0-rc.3) in the build picker"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includePrereleases}
+                        onChange={(e) => onSetIncludePrereleases(e.target.checked)}
+                      />
+                      <span>Pre-Release / RC</span>
+                    </label>
+                  )}
                 </div>
               </div>
 
