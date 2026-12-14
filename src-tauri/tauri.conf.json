@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MiniXS Launcher",
-  "version": "0.2.20-zh.1",
+  "version": "0.2.21-zh.1",
   "identifier": "io.github.androtim.minivi-launcher",
   "build": {
     "beforeDevCommand": "npm.cmd run dev",
