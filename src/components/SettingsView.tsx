@@ -724,9 +724,6 @@ export function SettingsView({
     if (supportsV212 && !gamepadHideCursor) {
       parts.push("--set LARP_GAMEPAD_HIDE_CURSOR=0");
     }
-    if (supportsV212 && settings.weather_fix && !hasActiveExtraVar("LARP_WEATHER_FIX")) {
-      parts.push("--set LARP_WEATHER_FIX=1");
-    }
     if (supportsV212) {
       if (settings.mouse_raw_thread === false && !hasActiveExtraVar("LARP_MOUSE_RAW_THREAD")) {
         parts.push("--set LARP_MOUSE_RAW_THREAD=0");
@@ -1211,6 +1208,7 @@ export function SettingsView({
           settings={settings}
           hardware={hardware}
           isWindows={isWindows}
+          buildVersion={activeBuildVersion}
           variant="settings"
           onApplySeriesS1080={
             !isPortWatchLab
@@ -1849,47 +1847,6 @@ export function SettingsView({
                   disabled={!supportsV212}
                   checked={gamepadHideCursor}
                   onChange={(e) => patch({ gamepad_hide_cursor: e.target.checked })}
-                />
-                <span className="switch-track"><span className="switch-thumb" /></span>
-              </label>
-            </div>
-          )}
-
-          {isV2Build && (
-            <div
-              className="flat-row"
-              title="Fixes stuck weather progression and seasonal schedule desyncs."
-            >
-              <div className="flat-row-main">
-                <span className="flat-row-title" style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                  <span>Dynamic Weather Fix</span>
-                  <span className="muted-pill">Experimental · v2.1.2+</span>
-                </span>
-                <span className="flat-row-sub">
-                  Fixes stuck weather progression and seasonal schedule desyncs (no external
-                  weatherfix.dll needed) (<span className="mono">LARP_WEATHER_FIX=1</span>).
-                  {!supportsV212 && (
-                    <>
-                      {" "}
-                      Requires MiniXS <span className="mono">v2.1.2+</span> (not emitted on{" "}
-                      <span className="mono">{activeBuildVersion ?? "current build"}</span>).
-                    </>
-                  )}
-                </span>
-              </div>
-              <label
-                className="switch"
-                title={
-                  !supportsV212
-                    ? "Requires MiniXS v2.1.2+"
-                    : "Fixes stuck weather progression and seasonal schedule desyncs."
-                }
-              >
-                <input
-                  type="checkbox"
-                  disabled={!supportsV212}
-                  checked={Boolean(settings.weather_fix)}
-                  onChange={(e) => patch({ weather_fix: e.target.checked })}
                 />
                 <span className="switch-track"><span className="switch-thumb" /></span>
               </label>

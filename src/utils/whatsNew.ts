@@ -187,10 +187,7 @@ export function parseWhatsNewBullets(
 }
 
 export const FALLBACK_LAUNCHER_HIGHLIGHTS: string[] = [
-  "Fixed stuck 'long shader/pipeline caching' warning banner: pre-launch notices now automatically clear as soon as pipeline prewarm completes or the game enters the world (thanks MicroAcinonyx).",
-  "Added Manual VRAM Override (APU/iGPU fix, e.g. Radeon 780M reporting 2 GiB vs 16 GiB BIOS pool) alongside Manual Stream Budget (--stream-budget) under Advanced Graphics (thanks Ragarok & MicroAcinonyx).",
-  "Added Unified Global Data & Cache Root Directory and full Portable Mode routing (passing separate LARP_DATA_DIR and LARP_CACHE_DIR automatically while respecting explicit overrides — thanks laura & ItchyPeachy).",
-  "Preserved user-installed companion SDK DLLs (xess/, dlss/, fsr/, fidelityfx/, dittosr/) and user-tuned settings automatically across MiniXS build updates and switches (thanks wzwei56 & AGx3x2x1).",
-  "Added opt-in 'Include Pre-Release / RC Builds (Experimental)' channel toggle in Settings and Play so testers can pull builds like v2.2.0-rc.3 directly inside the launcher (thanks Dragozool).",
-  "Added MiniXS Doctor (MXS-204) & Setup warning for Ryzen X3D CPUs running with SMT disabled / motherboard 'X3D Gaming Mode' to prevent 4–6 s submit stalls (thanks AlexBrookss).",
+  "Removed Dynamic Weather Fix (LARP_WEATHER_FIX): confirmed causing 0x887A0006 GPU TDR crashes on MiniXS v2.2.0-rc.3 and removed from MiniXS core (saved configs load cleanly — thanks RogueAnubis).",
+  "Recalibrated Estimated VRAM and RAM/commit meters for MiniXS v2.2.0-rc.3+ (Moonshot v3/v4) using measured RTX 4060 Ti / 3070 8 GB telemetry so 8 GB cards no longer see false-positive red Over VRAM budget warnings.",
+  "Linux Auto runner now prefers an installed Steam/GE Proton directly (Experimental first) over umu-run, falling back to umu-run or wine only if no Proton install is found while keeping explicit umu-run selectable (thanks nullish | cat).",
 ];

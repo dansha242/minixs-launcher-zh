@@ -7,6 +7,7 @@ interface MemoryBudgetBarProps {
   settings: LaunchSettings;
   hardware: HardwareInfo;
   isWindows: boolean;
+  buildVersion?: string | null;
   variant: "settings" | "compact";
   /** Optional 1-click helper shown inside the <10 GB guidance callout in Settings. */
   onApplySeriesS1080?: () => void;
@@ -26,6 +27,7 @@ export function MemoryBudgetBar({
   settings,
   hardware,
   isWindows,
+  buildVersion,
   variant,
   onApplySeriesS1080,
 }: MemoryBudgetBarProps) {
@@ -33,6 +35,7 @@ export function MemoryBudgetBar({
     settings,
     hardware,
     isWindows,
+    buildVersion,
     desktopHeight: getDesktopHeight(),
   });
 

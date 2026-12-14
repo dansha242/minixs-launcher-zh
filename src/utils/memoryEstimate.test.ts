@@ -67,25 +67,121 @@ function makeSettings(overrides: Partial<LaunchSettings> = {}): LaunchSettings {
   };
 }
 
-test("usable Windows DXGI VRAM budget matches empirical 6/8/12/16 GB targets", () => {
-  const est6 = estimateMemoryBudget({ settings: makeSettings(), hardware: makeHardware(6, 16) });
-  const est8 = estimateMemoryBudget({ settings: makeSettings(), hardware: makeHardware(8, 32) });
-  const est12 = estimateMemoryBudget({ settings: makeSettings(), hardware: makeHardware(12, 32) });
-  const est16 = estimateMemoryBudget({ settings: makeSettings(), hardware: makeHardware(16, 32) });
+test("usable Windows DXGI VRAM budget matches empirical 6/8/12/16 GB targets (v2.1.x & v2.2.0+)", () => {
+  const est6Legacy = estimateMemoryBudget({
+    settings: makeSettings(),
+    hardware: makeHardware(6, 16),
+    buildVersion: "v2.1.2",
+  });
+  const est8Legacy = estimateMemoryBudget({
+    settings: makeSettings(),
+    hardware: makeHardware(8, 32),
+    buildVersion: "v2.1.2",
+  });
+  const est12Legacy = estimateMemoryBudget({
+    settings: makeSettings(),
+    hardware: makeHardware(12, 32),
+    buildVersion: "v2.1.2",
+  });
+  const est16Legacy = estimateMemoryBudget({
+    settings: makeSettings(),
+    hardware: makeHardware(16, 32),
+    buildVersion: "v2.1.2",
+  });
 
-  assert.equal(est6.usableVramGb, 4.89);
-  assert.equal(est8.usableVramGb, 6.57);
-  assert.equal(est12.usableVramGb, 9.93);
-  assert.equal(est16.usableVramGb, 13.29);
+  assert.equal(est6Legacy.usableVramGb, 4.89);
+  assert.equal(est8Legacy.usableVramGb, 6.57);
+  assert.equal(est12Legacy.usableVramGb, 9.93);
+  assert.equal(est16Legacy.usableVramGb, 13.29);
 
-  // Linux / Proton slightly higher (~0.88) usable ratio
+  // Moonshot v2.2.0-rc.3+ usable budget on RTX 4060 Ti (7982 MiB = 7.79 GB -> 6.81 GB usable)
+  const rtx4060Ti = makeHardware(8, 32);
+  rtx4060Ti.gpu.vram_mb = 7982;
+  const est4060TiV22 = estimateMemoryBudget({
+    settings: makeSettings(),
+    hardware: rtx4060Ti,
+    buildVersion: "v2.2.0-rc.3",
+  });
+  assert.equal(est4060TiV22.usableVramGb, 6.81);
+
+  // Linux / Proton slightly higher usable ratio
   const est8Linux = estimateMemoryBudget({
     settings: makeSettings(),
     hardware: makeHardware(8, 32),
     isWindows: false,
+    buildVersion: "v2.2.0-rc.3",
   });
-  assert.ok(est8Linux.usableVramGb > est8.usableVramGb);
-  assert.equal(est8Linux.usableRatio, 0.88);
+  assert.ok(est8Linux.usableVramGb > est4060TiV22.usableVramGb);
+  assert.equal(est8Linux.usableRatio, 0.9);
+});
+
+test("v2.2.0-rc.3 Moonshot v3/v4 recalibration matches RTX 4060 Ti / 3070 8 GB measured telemetry", () => {
+  const rtx4060Ti = makeHardware(8, 32);
+  rtx4060Ti.gpu.name = "NVIDIA GeForce RTX 4060 Ti";
+  rtx4060Ti.gpu.vram_mb = 7982; // 7.79 GB physical -> 6.81 GB usable
+
+  // 1. Series S 1080p RT-ON (DLSS Quality): ~6.0-6.2 GB VRAM, ~7.2-8.7 GB RAM, ~19.0-19.5 GB commit
+  const s1080Rt = estimateMemoryBudget({
+    settings: makeSettings({
+      console_profile: "series-s",
+      series_s_res: "1080",
+      ray_tracing: true,
+      ray_tracing_mode: "hw",
+    }),
+    hardware: rtx4060Ti,
+    buildVersion: "v2.2.0-rc.3",
+  });
+  assert.ok(s1080Rt.estimatedVramGb >= 6.0 && s1080Rt.estimatedVramGb <= 6.2);
+  assert.ok(s1080Rt.estimatedRamGb >= 7.2 && s1080Rt.estimatedRamGb <= 8.7);
+  assert.ok(s1080Rt.estimatedCommitGb >= 19.0 && s1080Rt.estimatedCommitGb <= 19.5);
+  assert.equal(s1080Rt.vramSeverity, "warn"); // Tight, NOT false-positive Over VRAM budget
+
+  // 2. Series X 1440p RT-OFF (DLSS Quality): ~6.6-6.7 GB VRAM, ~7.2-7.5 GB RAM, ~21.0 GB commit
+  const x1440Off = estimateMemoryBudget({
+    settings: makeSettings({
+      console_profile: "series-x",
+      resolution: "1440",
+      ray_tracing: false,
+      ray_tracing_mode: "off",
+    }),
+    hardware: rtx4060Ti,
+    buildVersion: "v2.2.0-rc.3",
+  });
+  assert.ok(x1440Off.estimatedVramGb >= 6.6 && x1440Off.estimatedVramGb <= 6.7);
+  assert.ok(x1440Off.estimatedRamGb >= 7.2 && x1440Off.estimatedRamGb <= 7.5);
+  assert.equal(x1440Off.estimatedCommitGb, 21.0);
+  assert.equal(x1440Off.vramSeverity, "warn"); // Fits inside 6.81 GB usable without false red
+
+  // 3. Series X 4K RT-ON (DLSS Quality): ~6.7-6.8 GB VRAM, ~9.5-9.9 GB RAM, ~19.0-19.8 GB commit
+  const x4kRt = estimateMemoryBudget({
+    settings: makeSettings({
+      console_profile: "series-x",
+      resolution: "4k",
+      ray_tracing: true,
+      ray_tracing_mode: "hw",
+    }),
+    hardware: rtx4060Ti,
+    buildVersion: "v2.2.0-rc.3",
+  });
+  assert.ok(x4kRt.estimatedVramGb >= 6.7 && x4kRt.estimatedVramGb <= 6.8);
+  assert.ok(x4kRt.estimatedRamGb >= 9.5 && x4kRt.estimatedRamGb <= 9.9);
+  assert.ok(x4kRt.estimatedCommitGb >= 19.0 && x4kRt.estimatedCommitGb <= 19.8);
+  assert.equal(x4kRt.vramSeverity, "warn");
+
+  // 4. Adding Frame Gen 2x on 8 GB genuinely exceeds 6.81 GB usable and trips red Over VRAM budget
+  const x4kRtFg = estimateMemoryBudget({
+    settings: makeSettings({
+      console_profile: "series-x",
+      resolution: "4k",
+      ray_tracing: true,
+      ray_tracing_mode: "hw",
+      frame_gen: "2x",
+    }),
+    hardware: rtx4060Ti,
+    buildVersion: "v2.2.0-rc.3",
+  });
+  assert.ok(x4kRtFg.estimatedVramGb > x4kRtFg.usableVramGb);
+  assert.equal(x4kRtFg.vramSeverity, "err");
 });
 
 test("6 GB GPU: 720p Series S is tight, 1080p Series S exceeds usable DXGI cap and shows <10GB guidance", () => {
@@ -94,27 +190,30 @@ test("6 GB GPU: 720p Series S is tight, 1080p Series S exceeds usable DXGI cap a
   const s720 = estimateMemoryBudget({
     settings: makeSettings({ console_profile: "series-s", series_s_res: "720" }),
     hardware: hw6,
+    buildVersion: "v2.2.0-rc.3",
   });
-  assert.equal(s720.estimatedVramGb, 4.6);
-  assert.equal(s720.vramSeverity, "warn"); // 4.6 / 4.89 = 94.1%
+  assert.equal(s720.estimatedVramGb, 4.9);
+  assert.equal(s720.vramSeverity, "warn"); // 4.9 / 5.23 = 93.7%
   assert.equal(s720.showSub10GbGuidance, false);
 
   const s1080 = estimateMemoryBudget({
     settings: makeSettings({ console_profile: "series-s", series_s_res: "1080" }),
     hardware: hw6,
+    buildVersion: "v2.2.0-rc.3",
   });
-  assert.equal(s1080.estimatedVramGb, 5.2);
-  assert.equal(s1080.vramSeverity, "err"); // 5.2 > 4.89 usable
+  assert.equal(s1080.estimatedVramGb, 5.65);
+  assert.equal(s1080.vramSeverity, "err"); // 5.65 > 5.23 usable
   assert.equal(s1080.showSub10GbGuidance, true);
 });
 
-test("8 GB GPU x Series S/X x RT Off/On x FG Off/On state transitions", () => {
+test("8 GB GPU x Series S/X x RT Off/On x FG Off/On state transitions (legacy v2.1.2)", () => {
   const hw8 = makeHardware(8, 32);
 
   // Series S 1080p, RT Off, FG Off -> 5.2 / 6.57 = 79.1% -> Comfortable (green), no sub-10GB warning
   const sBase = estimateMemoryBudget({
     settings: makeSettings({ console_profile: "series-s", series_s_res: "1080" }),
     hardware: hw8,
+    buildVersion: "v2.1.2",
   });
   assert.equal(sBase.estimatedVramGb, 5.2);
   assert.equal(sBase.vramSeverity, "ok");
@@ -129,6 +228,7 @@ test("8 GB GPU x Series S/X x RT Off/On x FG Off/On state transitions", () => {
       ray_tracing_mode: "hw",
     }),
     hardware: hw8,
+    buildVersion: "v2.1.2",
   });
   assert.equal(sRt.estimatedVramGb, 5.75);
   assert.equal(sRt.vramSeverity, "warn");
@@ -141,6 +241,7 @@ test("8 GB GPU x Series S/X x RT Off/On x FG Off/On state transitions", () => {
       frame_gen: "2x",
     }),
     hardware: hw8,
+    buildVersion: "v2.1.2",
   });
   assert.equal(sFg.estimatedVramGb, 6.5);
   assert.equal(sFg.vramSeverity, "err");
@@ -149,6 +250,7 @@ test("8 GB GPU x Series S/X x RT Off/On x FG Off/On state transitions", () => {
   const x1440 = estimateMemoryBudget({
     settings: makeSettings({ console_profile: "series-x", resolution: "1440" }),
     hardware: hw8,
+    buildVersion: "v2.1.2",
   });
   assert.equal(x1440.estimatedVramGb, 6.4);
   assert.equal(x1440.vramSeverity, "warn");
@@ -164,13 +266,14 @@ test("8 GB GPU x Series S/X x RT Off/On x FG Off/On state transitions", () => {
       frame_gen: "2x",
     }),
     hardware: hw8,
+    buildVersion: "v2.1.2",
   });
   assert.equal(x4kAll.estimatedVramGb, 9.3);
   assert.equal(x4kAll.vramSeverity, "err");
   assert.equal(x4kAll.showSub10GbGuidance, true);
 });
 
-test("12 GB and 16 GB GPUs x Series X x RT On x FG On x Upscaler Off", () => {
+test("12 GB and 16 GB GPUs x Series X x RT On x FG On x Upscaler Off (legacy v2.1.2)", () => {
   const hw12 = makeHardware(12, 32);
   const hw16 = makeHardware(16, 32);
 
@@ -183,6 +286,7 @@ test("12 GB and 16 GB GPUs x Series X x RT On x FG On x Upscaler Off", () => {
       ray_tracing_mode: "hw",
     }),
     hardware: hw12,
+    buildVersion: "v2.1.2",
   });
   assert.equal(est12Rt.estimatedVramGb, 7.2);
   assert.equal(est12Rt.vramSeverity, "ok");
@@ -198,6 +302,7 @@ test("12 GB and 16 GB GPUs x Series X x RT On x FG On x Upscaler Off", () => {
       frame_gen: "2x",
     }),
     hardware: hw12,
+    buildVersion: "v2.1.2",
   });
   assert.equal(est12Max.estimatedVramGb, 9.3);
   assert.equal(est12Max.vramSeverity, "warn");
@@ -214,6 +319,7 @@ test("12 GB and 16 GB GPUs x Series X x RT On x FG On x Upscaler Off", () => {
       frame_gen: "2x",
     }),
     hardware: hw12,
+    buildVersion: "v2.1.2",
   });
   assert.equal(est12NativeOff.estimatedVramGb, 9.9);
   assert.equal(est12NativeOff.vramSeverity, "err");
@@ -229,6 +335,7 @@ test("12 GB and 16 GB GPUs x Series X x RT On x FG On x Upscaler Off", () => {
       frame_gen: "3x",
     }),
     hardware: hw16,
+    buildVersion: "v2.1.2",
   });
   assert.equal(est16Max.estimatedVramGb, 9.9);
   assert.equal(est16Max.vramSeverity, "ok");
@@ -261,18 +368,25 @@ test("System RAM & Windows commit thresholds: 32 GB ok, 16 GB warn, <16 GB err",
   const ram32 = estimateMemoryBudget({
     settings: makeSettings({ console_profile: "series-s", series_s_res: "1080" }),
     hardware: makeHardware(8, 32),
+    buildVersion: "v2.2.0-rc.3",
   });
   assert.equal(ram32.ramSeverity, "ok");
-  assert.equal(ram32.estimatedRamGb, 10.0);
-  assert.ok(ram32.estimatedCommitGb >= 18.5 && ram32.estimatedCommitGb <= 20.0);
+  assert.equal(ram32.estimatedRamGb, 7.6);
+  assert.ok(ram32.estimatedCommitGb >= 19.0 && ram32.estimatedCommitGb <= 19.5);
 
   const ram16 = estimateMemoryBudget({
-    settings: makeSettings({ console_profile: "series-x", resolution: "4k" }),
+    settings: makeSettings({
+      console_profile: "series-x",
+      resolution: "4k",
+      ray_tracing: true,
+      ray_tracing_mode: "hw",
+    }),
     hardware: makeHardware(12, 16),
+    buildVersion: "v2.2.0-rc.3",
   });
   assert.equal(ram16.ramSeverity, "warn");
-  assert.equal(ram16.estimatedRamGb, 13.0);
-  assert.equal(ram16.estimatedCommitGb, 24.0);
+  assert.equal(ram16.estimatedRamGb, 9.7);
+  assert.equal(ram16.estimatedCommitGb, 19.5);
   assert.match(ram16.ramStatusLabel, /System Managed pagefile/i);
 
   const ram12 = estimateMemoryBudget({

@@ -71,7 +71,6 @@ export interface LaunchSettings {
   overlay_mode?: "off" | "full" | "mini" | string;
   overlay_corner?: "tl" | "tr" | "bl" | "br" | string;
   gamepad_hide_cursor?: boolean;
-  weather_fix?: boolean;
   fps_limit: number;
   preload_before_launch: boolean;
   auto_preload_first_run: boolean;

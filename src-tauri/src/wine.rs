@@ -65,8 +65,10 @@ pub fn active_runner() -> LinuxRunnerConfig {
     prefer_proton(saved, Path::new(&home), &which_on_path)
 }
 
-/// Plain Wine rarely has what the game needs (DXVK, vkd3d-proton), while Proton brings both. So
-/// "Auto" with nothing filled in and no umu-run uses an installed Proton, Experimental first.
+/// Plain Wine rarely has what the game needs (DXVK, vkd3d-proton), while Proton brings both — and
+/// running Proton directly (`<proton>/proton run`) avoids umu-run wrapper issues when Proton is
+/// already installed. So "Auto" with nothing filled in prefers an installed Steam/GE Proton
+/// (Experimental first), falling back to `umu-run` / `wine` only if no Proton install is found.
 fn prefer_proton(
     cfg: LinuxRunnerConfig,
     home: &Path,
@@ -76,7 +78,6 @@ fn prefer_proton(
     if cfg.kind != RunnerKind::Auto
         || filled(&cfg.command)
         || filled(&cfg.prefix)
-        || find("umu-run").is_some()
     {
         return cfg;
     }
@@ -840,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn untouched_auto_uses_an_installed_proton_unless_umu_is_there() {
+    fn untouched_auto_prefers_installed_proton_over_umu_run_and_falls_back_to_umu() {
         let home = tempfile::tempdir().unwrap();
         let common = home.path().join(".local/share/Steam/steamapps/common");
         for name in ["Proton - Experimental", "Proton 9.0"] {
@@ -848,13 +849,34 @@ mod tests {
             std::fs::write(common.join(name).join("proton"), "").unwrap();
         }
         let auto = LinuxRunnerConfig::default();
+
+        // 1. No umu-run: picks Proton Experimental directly
         let picked = prefer_proton(auto.clone(), home.path(), &|_| None);
         assert_eq!(picked.kind, RunnerKind::Proton);
         assert!(Path::new(&picked.command.unwrap()).ends_with("Proton - Experimental/proton"));
 
+        // 2. Both Proton AND umu-run installed: Auto STILL prefers direct Proton over umu-run
         let umu = |bin: &str| (bin == "umu-run").then(|| PathBuf::from("/usr/bin/umu-run"));
-        assert_eq!(prefer_proton(auto.clone(), home.path(), &umu), auto);
+        let picked_with_umu = prefer_proton(auto.clone(), home.path(), &umu);
+        assert_eq!(picked_with_umu.kind, RunnerKind::Proton);
+        assert!(Path::new(&picked_with_umu.command.unwrap()).ends_with("Proton - Experimental/proton"));
 
+        // 3. Explicit RunnerKind::Umu still selects umu-run even when Proton is installed
+        let explicit_umu = LinuxRunnerConfig {
+            kind: RunnerKind::Umu,
+            ..auto.clone()
+        };
+        assert_eq!(prefer_proton(explicit_umu.clone(), home.path(), &umu), explicit_umu);
+
+        // 4. No Proton installed: falls back to Auto (which resolves to umu-run if present)
+        let empty_home = tempfile::tempdir().unwrap();
+        let fallback = prefer_proton(auto.clone(), empty_home.path(), &umu);
+        assert_eq!(fallback, auto);
+        let resolved_fallback = resolve_runner(&fallback, &umu).unwrap();
+        assert_eq!(resolved_fallback.kind, RunnerKind::Umu);
+        assert!(resolved_fallback.program.ends_with("umu-run"));
+
+        // 5. User-specified prefix leaves Auto untouched
         let own_prefix = LinuxRunnerConfig {
             prefix: Some("/games/prefix".to_owned()),
             ..auto

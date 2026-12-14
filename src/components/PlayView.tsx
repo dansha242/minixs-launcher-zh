@@ -1568,6 +1568,7 @@ export function PlayView({
           settings={config.launch_settings}
           hardware={hardware}
           isWindows={isWindows}
+          buildVersion={activeBuildVersion}
           variant="compact"
         />
 

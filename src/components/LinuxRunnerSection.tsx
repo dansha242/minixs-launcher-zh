@@ -65,8 +65,9 @@ export function LinuxRunnerSection({ runner, onPickPrefix, onSave }: LinuxRunner
           <div className="flat-row-main">
             <span className="flat-row-title">Runner</span>
             <span className="flat-row-sub">
-              Auto uses <span className="mono">umu-run</span> if installed, otherwise Proton (when
-              nothing else here is filled in), otherwise <span className="mono">wine</span>.
+              Auto uses an installed Steam/GE Proton directly (Experimental first, when nothing else
+              here is filled in), falling back to <span className="mono">umu-run</span> if no Proton
+              is found, otherwise <span className="mono">wine</span>.
             </span>
           </div>
           <select

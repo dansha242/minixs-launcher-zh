@@ -104,10 +104,6 @@ pub struct LaunchSettings {
     /// `true`; only emits `--set LARP_GAMEPAD_HIDE_CURSOR=0` when explicitly disabled).
     #[serde(default = "default_true")]
     pub gamepad_hide_cursor: bool,
-    /// Opt-in experimental dynamic weather & seasonal schedule fix (`--set LARP_WEATHER_FIX=1` on
-    /// MiniXS v2.1.2-rc.2+, replacing external `weatherfix.dll`).
-    #[serde(default)]
-    pub weather_fix: bool,
     /// Max FPS cap (`1000` = uncapped).
     pub fps_limit: u32,
     /// Runs `MiniVI.exe preload` before launching (`--preload`).
@@ -321,7 +317,6 @@ impl Default for LaunchSettings {
             overlay_mode: String::new(),
             overlay_corner: "tl".to_owned(),
             gamepad_hide_cursor: true,
-            weather_fix: false,
             fps_limit: 1000,
             preload_before_launch: false,
             auto_preload_first_run: true,
@@ -1184,8 +1179,8 @@ fn is_minixs_semver_at_least(version: Option<&str>, min: (u32, u32, u32)) -> boo
 
 /// Returns `true` when `version` is MiniXS `v2.1.2` or newer (including `v2.1.2-rc.*`,
 /// `v2.1.2-test.*`, `v2.1.3+`, `v2.2+`, local/source builds, or `None` when no tag is pinned).
-/// MiniXS v2.1.2+ adds `LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`,
-/// `LARP_GAMEPAD_HIDE_CURSOR`, and `LARP_WEATHER_FIX`.
+/// MiniXS v2.1.2+ adds `LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`, and
+/// `LARP_GAMEPAD_HIDE_CURSOR`.
 pub fn is_minixs_v2_1_2_or_newer(version: Option<&str>) -> bool {
     is_minixs_semver_at_least(version, (2, 1, 2))
 }
@@ -2543,19 +2538,6 @@ pub fn apply_f10_sync_changes(
                     }
                 }
             }
-            "weather_fix" => {
-                let mapped = match v.as_str() {
-                    "1" | "true" | "on" => Some(true),
-                    "0" | "false" | "off" => Some(false),
-                    _ => None,
-                };
-                if let Some(on) = mapped {
-                    if settings.weather_fix != on {
-                        settings.weather_fix = on;
-                        changed_keys.push("weather_fix".to_owned());
-                    }
-                }
-            }
             "fg_backend" => {
                 let mapped = match v.as_str() {
                     "auto" | "default" | "" => Some("auto"),
@@ -3652,7 +3634,6 @@ pub fn build_portwatch_lab_isolated_settings(
     locked.stats_overlay = true;
     locked.overlay_mode = "full".to_owned();
     locked.overlay_corner = "tl".to_owned();
-    locked.weather_fix = false;
 
     // Preserve safe non-benchmark UX preferences.
     locked.fullscreen = current.fullscreen;
@@ -3755,7 +3736,7 @@ pub fn build_play_args_for_build(
 
 /// Version-aware variant of [`build_play_args_for_build`] that gates MiniXS `v2.1.2+`-only
 /// environment variables (`LARP_PERF_OVERLAY=mini`, `LARP_PERF_OVERLAY_CORNER`,
-/// `LARP_GAMEPAD_HIDE_CURSOR=0`, `LARP_WEATHER_FIX=1`) so they are omitted when running
+/// `LARP_GAMEPAD_HIDE_CURSOR=0`) so they are omitted when running
 /// `< v2.1.2` builds such as `v2.1.1` or `v2.1.0`.
 pub fn build_play_args_for_build_version(
     title_exe: &Path,
@@ -4041,10 +4022,6 @@ pub fn build_play_args_for_build_version(
 
     if supports_v212 && !settings.gamepad_hide_cursor {
         push_larp(&mut args, "GAMEPAD_HIDE_CURSOR", "0");
-    }
-
-    if supports_v212 && settings.weather_fix && !has_extra_var_key(settings, "LARP_WEATHER_FIX") {
-        push_larp(&mut args, "WEATHER_FIX", "1");
     }
 
     if matches!(settings.dred_mode.as_str(), "light" | "full") {
@@ -5930,7 +5907,7 @@ mod tests {
     }
 
     #[test]
-    fn v212_mfg_unlocker_overlay_mode_corner_gamepad_cursor_and_weather_fix() {
+    fn v212_mfg_unlocker_overlay_mode_corner_and_gamepad_cursor() {
         // 1. MFG Unlocker on RTX 30-series (supports_dlss_fg = false) preserves --fg-type dlss
         //    and emits --set LARP_MFG_UNLOCKER=1 --set LARP_FG_BACKEND=streamline.
         let mut s = LaunchSettings::default();
@@ -5941,7 +5918,6 @@ mod tests {
         s.overlay_mode = "mini".to_owned();
         s.overlay_corner = "br".to_owned();
         s.gamepad_hide_cursor = true; // default: must NOT emit LARP_GAMEPAD_HIDE_CURSOR
-        s.weather_fix = true;
 
         let args = build_play_args_for_build(
             Path::new(r"D:\Title\sample_title.exe"),
@@ -5969,9 +5945,7 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|w| w == ["--set", "LARP_PERF_OVERLAY_CORNER=br"]));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
+        assert!(!args.iter().any(|a| a.starts_with("LARP_WEATHER_FIX=")));
         assert!(!args
             .iter()
             .any(|a| a.starts_with("LARP_GAMEPAD_HIDE_CURSOR=")));
@@ -5983,7 +5957,6 @@ mod tests {
         legacy.overlay_mode = String::new();
         legacy.overlay_corner = "tl".to_owned();
         legacy.gamepad_hide_cursor = false;
-        legacy.weather_fix = false;
 
         let legacy_args = build_play_args_for_build(
             Path::new(r"D:\Title\sample_title.exe"),
@@ -6023,9 +5996,8 @@ mod tests {
         s.overlay_mode = "mini".to_owned();
         s.overlay_corner = "br".to_owned();
         s.gamepad_hide_cursor = false;
-        s.weather_fix = true;
 
-        // Running MiniXS v2.1.1: MFG Unlocker still works, but all 4 v2.1.2+-only env vars are omitted.
+        // Running MiniXS v2.1.1: MFG Unlocker still works, but v2.1.2+-only env vars are omitted.
         let v211_args = build_play_args_for_build_version(
             Path::new(r"D:\Title\sample_title.exe"),
             &s,
@@ -6052,7 +6024,7 @@ mod tests {
             .any(|a| a.starts_with("LARP_GAMEPAD_HIDE_CURSOR=")));
         assert!(!v211_args.iter().any(|a| a.starts_with("LARP_WEATHER_FIX=")));
 
-        // Running MiniXS v2.1.2-rc.2: all 4 v2.1.2+ env vars are emitted cleanly.
+        // Running MiniXS v2.1.2-rc.2: v2.1.2+ env vars are emitted cleanly (weather_fix removed).
         let v212_args = build_play_args_for_build_version(
             Path::new(r"D:\Title\sample_title.exe"),
             &s,
@@ -6069,9 +6041,7 @@ mod tests {
         assert!(v212_args
             .windows(2)
             .any(|w| w == ["--set", "LARP_GAMEPAD_HIDE_CURSOR=0"]));
-        assert!(v212_args
-            .windows(2)
-            .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
+        assert!(!v212_args.iter().any(|a| a.starts_with("LARP_WEATHER_FIX=")));
     }
 
     #[test]
@@ -6252,22 +6222,22 @@ mod tests {
     }
 
     #[test]
-    fn five_engine_features_serde_defaults_launch_args_extra_vars_precedence_and_f10_sync() {
-        // 1. Backwards-compatible deserialization from legacy config JSON without the 5 new fields
-        let legacy_settings: LaunchSettings = serde_json::from_str(r#"{"fps_limit": 60}"#).unwrap();
-        assert!(!legacy_settings.weather_fix);
+    fn engine_features_serde_defaults_launch_args_extra_vars_precedence_and_f10_sync() {
+        // 1. Backwards-compatible deserialization silently ignores legacy `weather_fix` key
+        let legacy_settings: LaunchSettings =
+            serde_json::from_str(r#"{"fps_limit": 60, "weather_fix": true}"#).unwrap();
         assert_eq!(legacy_settings.dlss_fg_backend, "auto");
         assert_eq!(legacy_settings.fsr_version, "auto");
         assert_eq!(legacy_settings.fsr_fg_version, "auto");
         assert!(legacy_settings.reflex_sleep);
 
-        // 2. Defaults emit none of the 5 optional LARP_* env vars
+        // 2. Defaults emit none of the optional LARP_* env vars (and never emit LARP_WEATHER_FIX)
         let default_args = build_play_args_for_build_version(
             Path::new(r"D:\Title\sample_title.exe"),
             &legacy_settings,
             "VICTORY_",
             true,
-            Some("v2.1.2-rc.5"),
+            Some("v2.2.0-rc.3"),
         );
         for key in [
             "LARP_WEATHER_FIX=",
@@ -6282,9 +6252,8 @@ mod tests {
             );
         }
 
-        // 3. Explicit non-default values emit all 5 LARP_* env vars cleanly
+        // 3. Explicit non-default values emit the 4 engine LARP_* env vars cleanly
         let mut custom = LaunchSettings::default();
-        custom.weather_fix = true;
         custom.dlss_fg_backend = "ngx".to_owned();
         custom.fsr_version = "4.0".to_owned();
         custom.fsr_fg_version = "3.1".to_owned();
@@ -6294,11 +6263,9 @@ mod tests {
             &custom,
             "VICTORY_",
             true,
-            Some("v2.1.2-rc.5"),
+            Some("v2.2.0-rc.3"),
         );
-        assert!(custom_args
-            .windows(2)
-            .any(|w| w == ["--set", "LARP_WEATHER_FIX=1"]));
+        assert!(!custom_args.iter().any(|a| a.starts_with("LARP_WEATHER_FIX=")));
         assert!(custom_args
             .windows(2)
             .any(|w| w == ["--set", "LARP_FG_BACKEND=ngx"]));
@@ -6335,18 +6302,13 @@ mod tests {
                 value: "1".to_owned(),
                 enabled: true,
             },
-            EnvOverride {
-                key: "LARP_WEATHER_FIX".to_owned(),
-                value: "0".to_owned(),
-                enabled: true,
-            },
         ];
         let ov_args = build_play_args_for_build_version(
             Path::new(r"D:\Title\sample_title.exe"),
             &overridden,
             "VICTORY_",
             true,
-            Some("v2.1.2-rc.5"),
+            Some("v2.2.0-rc.3"),
         );
         assert_eq!(
             ov_args
@@ -6376,15 +6338,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["LARP_REFLEX_SLEEP=1"]
         );
-        assert_eq!(
-            ov_args
-                .iter()
-                .filter(|a| a.starts_with("LARP_WEATHER_FIX="))
-                .collect::<Vec<_>>(),
-            vec!["LARP_WEATHER_FIX=0"]
-        );
 
-        // 5. Two-way f10-sync.json mapping for all 5 fields
+        // 5. Two-way f10-sync.json mapping ignores legacy `weather_fix` and syncs active fields
         let dir = tempfile::tempdir().unwrap();
         let sync_path = dir.path().join(F10_SYNC_FILENAME);
         std::fs::write(
@@ -6405,13 +6360,13 @@ mod tests {
         let mut cfg = LauncherConfig::default();
         let payload = consume_f10_sync_file(&sync_path, &mut cfg)
             .unwrap()
-            .expect("expected 5-field F10 sync");
-        assert!(cfg.launch_settings.weather_fix);
+            .expect("expected 4-field F10 sync");
         assert_eq!(cfg.launch_settings.dlss_fg_backend, "ngx");
         assert_eq!(cfg.launch_settings.fsr_version, "4.0");
         assert_eq!(cfg.launch_settings.fsr_fg_version, "3.1");
         assert!(!cfg.launch_settings.reflex_sleep);
-        assert_eq!(payload.changed_keys.len(), 5);
+        assert_eq!(payload.changed_keys.len(), 4);
+        assert!(!payload.changed_keys.contains(&"weather_fix".to_owned()));
 
         // Reset back via F10 defaults
         std::fs::write(
@@ -6432,12 +6387,11 @@ mod tests {
         let payload2 = consume_f10_sync_file(&sync_path, &mut cfg)
             .unwrap()
             .expect("expected reset F10 sync");
-        assert!(!cfg.launch_settings.weather_fix);
         assert_eq!(cfg.launch_settings.dlss_fg_backend, "auto");
         assert_eq!(cfg.launch_settings.fsr_version, "auto");
         assert_eq!(cfg.launch_settings.fsr_fg_version, "auto");
         assert!(cfg.launch_settings.reflex_sleep);
-        assert_eq!(payload2.changed_keys.len(), 5);
+        assert_eq!(payload2.changed_keys.len(), 4);
     }
 
     #[test]
